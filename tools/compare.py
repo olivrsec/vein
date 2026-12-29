@@ -1,0 +1,40 @@
+"""Compares vein's window with rofi's, theme by theme and key by key.
+Usage: compare.py [theme.rasi...]; without any, every theme that came with rofi. ICONS=1 turns icons on.
+Needs tools/display.sh running, and rofi, xdotool, maim and Pillow. Prints how many pixels clearly differ after each step. A few dozen in the first
+one are the blinking caret."""
+import glob,os,subprocess,sys,tempfile,time
+from PIL import Image,ImageChops
+from lib import *
+
+ICONS=bool(os.environ.get('ICONS'))
+CONFIG=tempfile.mkdtemp(prefix='vein-config-');os.makedirs(CONFIG+'/rofi')
+CACHE=tempfile.mkdtemp(prefix='vein-cache-');E=env(CACHE,XDG_CONFIG_HOME=CONFIG)
+STEPS=[[],['+s'],['+t'],['Down'],['BackSpace','BackSpace'],['Down','Down'],['Tab'],['Next'],['+zzzq']]
+def x(*a): subprocess.run(['xdotool',*a],env=E,check=True)
+def shot():
+    f=SHOTS+'/now.png';subprocess.run(['maim','-u',f],env=E,check=True);return Image.open(f).convert('RGB')
+def differ(a,b):
+    d=ImageChops.difference(a,b);return sum(v>24 for v in d.convert('L').tobytes()),d.getbbox()
+def play(command,wait):
+    p=subprocess.Popen(command,env=E,stderr=subprocess.PIPE,stdout=subprocess.DEVNULL);time.sleep(wait);out=[]
+    for step in STEPS:
+        for k in step: x('type',k[1:]) if k[0]=='+' else x('key',k)
+        time.sleep(.5 if ICONS else .12);out.append(shot())
+    x('key','Escape')
+    try: code=p.wait(3)
+    except subprocess.TimeoutExpired: p.kill();code='hung'
+    return out,code
+def compare(theme,more=''):
+    name=os.path.basename(theme)[:-5]
+    open(CONFIG+'/rofi/config.rasi','w').write('configuration {\nsort: true;\nsorting-method: "fzf";\nmatching: "fuzzy";\n%s%s}\n@theme "%s"\n'%('show-icons: true;\n' if ICONS else '',more,theme))
+    x('mousemove','1919','1079')
+    a,_=play(['rofi','-show','drun'],1.2 if ICONS else .5)
+    # The first time vein reads the theme, the second it opens from the saved picture.
+    b,first=play([VEIN],1.2);c,second=play([VEIN],.25)
+    d=[max(differ(i,j),differ(i,k)) for i,j,k in zip(a,b,c)];worst=max(d)
+    own=open(CACHE+'/vein/first','rb').read(40)[33]
+    for i,(p,q) in enumerate(zip(a,c)): p.save(f'{SHOTS}/{name}.{i}.rofi.png');q.save(f'{SHOTS}/{name}.{i}.vein.png')
+    good=worst[0]<=60 and first==0==second
+    print(f'{name:24}','vein draws ' if own else 'rofi\'s code',*(v[0] for v in d),'' if good else (worst[1],first,second),flush=True);return good
+if __name__=='__main__':
+    L=sys.argv[1:] or sorted(glob.glob('/usr/share/rofi/themes/*.rasi'));ok=[compare(os.path.abspath(t)) for t in L];print(sum(ok),'of',len(ok),'the same')
