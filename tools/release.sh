@@ -3,8 +3,9 @@
 # The parts in C are built on Ubuntu 22.04, because programs run on systems newer than the one they're built on, but not on older ones.
 set -eu
 cd "$(dirname "$0")/.."
-v=$1; name=vein-$v-x86_64-linux; out=bin/release
+v=$1; name=vein-x86_64-linux; out=bin/release
 HELPERS=0 ./build.sh
+bin/vein --version | grep -q "^vein $v\$" || { echo "vein says it isn't $v" >&2; exit 1; }
 docker build -q -t vein-build - <<'D' >/dev/null
 FROM ubuntu:22.04
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends gcc libc6-dev flex bison pkg-config libglib2.0-dev-bin libpango1.0-dev libgdk-pixbuf-2.0-dev libxkbcommon-dev \

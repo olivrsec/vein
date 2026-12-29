@@ -1,122 +1,161 @@
+<div align="center">
+
 # vein
 
-vein is an app launcher for X11 that opens in about 0.4 ms. It does the job of `rofi -show drun`, reads the same config file and uses the same themes. It's written in [Blood](https://github.com/anomalyco/blood).
+**A drop-in replacement for rofi that opens in half a millisecond**
+
+[![Release](https://img.shields.io/github/v/release/olivrsec/vein?style=flat-square)](https://github.com/olivrsec/vein/releases/latest)
+[![Written in Blood](https://img.shields.io/badge/written%20in-Blood-b3001b?style=flat-square)](https://github.com/anomalyco/blood)
+[![MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
+
+[Install](#install) • [Usage](#usage) • [vein or rofi?](#vein-or-rofi) • [Themes](#themes) • [How it works](#how-it-works) • [Build it](#build-it)
 
 ![vein with the void theme, before and after typing "ca"](docs/void.png)
 
-It's only an app launcher. If you use rofi to switch windows, run scripts or make menus, keep rofi. The two get along fine side by side and even share their launch history.
+</div>
 
-## Compared with rofi
+vein reads your rofi config, uses your rofi themes and takes the same options. Change `rofi` to `vein` in your key bindings and your launcher looks the same, but the app list is there about 60 times sooner.
 
-Measured against rofi 2.0.0 on an i5-13420H laptop with Void Linux and 78 apps. Both used the same config and took turns on a hidden 1920×1080 display. Times are medians.
-
-| | rofi | vein |
-|---|---|---|
-| **Plain theme** ([void](themes/void.rasi)) | | |
-| Start until the list is on screen | 26.8 ms | 0.40 ms |
-| Key press until new results show | 2.2 ms | 0.27 ms |
-| Processor time to open and close | 28.5 ms | 0.55 ms |
-| Private memory while open | 5.0 MB | 0.04 MB |
-| **Theme with icons** (gruvbox-dark) | | |
-| Start until the list is on screen | 34.6 ms | 0.60 ms |
-| First key press until new results show | 3.7 ms | 4.6 ms |
-| Processor time to open and close | 92 ms | 19 ms |
-| Private memory while open | 8.9 MB | 3.5 MB |
-
-A few things to know about these numbers:
-
-- Most screens refresh every 7 to 17 ms, so you can see the difference in opening time. You won't notice the one between 0.4 and 0.6 ms, or between 2 ms and 0.3 ms per key.
-- Processor time includes the work done by the display server.
-- With an elaborate theme, a helper program starts together with the window. The benchmark presses its first key 20 ms after opening, while the helper is still getting ready, and that's why rofi is faster there.
-- vein opens from a picture it saved earlier. After you change the theme, the first start has to make that picture and takes about 80 ms.
-
-### Features
-
-| | rofi | vein |
-|---|---|---|
-| App launcher (`drun`) | yes | yes |
-| Themes (`.rasi`) and icons | yes | yes, except fake transparency |
-| Search settings (`matching`, `sort`...) | yes | yes |
-| Key bindings from the config | yes | yes, for what vein can do |
-| Several monitors | yes | yes, opens where the mouse is |
-| Window switcher, `run`, `ssh`, file browser, combi | yes | no |
-| `dmenu` mode, scripts and plugins | yes | no |
-| Command-line options (`-theme`, `-show`...) | yes | no |
-| Going back through earlier searches | yes | no |
-| App actions, such as "New private window" | yes | no |
-| Starting apps through D-Bus | yes | no, it runs their command |
-| Input methods (for Chinese, Japanese...) | yes | no, but accent keys work |
-| Wayland | yes | no |
-| Processors | many | 64-bit x86 with AVX2 |
-| Age | since 2012 | new, and Blood itself is an early version |
+- **Apps and commands** (`drun` and `run`) open in under a millisecond.
+- **Everything else in rofi works too**: window switcher, `dmenu`, `ssh`, file browser, combi, scripts and plugins. These open about twice as fast as in rofi.
+- **Any `.rasi` theme** looks the way it does in rofi.
+- **Nothing stays running.** There's no background service, and when you start an app, vein turns into it.
 
 ## Install
 
-There are no ready-made packages yet, so you have to build it. You need:
-
-- Blood 0.0.25, Clang, and GNU ld 2.43 or newer
-- flex, bison, pkg-config, and the development files of Pango, gdk-pixbuf, fontconfig and xkbcommon
-- musl's headers and `libc.a`
+Download the programs from the [latest release](https://github.com/olivrsec/vein/releases/latest) and put them in a folder that's in your `PATH`:
 
 ```sh
-git clone https://github.com/olivrsec/vein
-cd vein
-BLOOD_MUSL_SYSROOT=/usr/lib/musl ./build.sh
-install -Dm755 -t ~/.local/bin bin/vein bin/vein-index bin/vein-theme
+curl -L https://github.com/olivrsec/vein/releases/latest/download/vein-x86_64-linux.tar.gz | tar xz
+install -Dm755 -t ~/.local/bin vein-x86_64-linux/vein*
 ```
 
-`BLOOD_MUSL_SYSROOT` is the folder that has musl's `include` and `lib` in it. On Void the `musl-bootstrap` package has them, in `/usr/lib/musl`. I've only built vein on Void, so other distributions may need small changes.
+You need a 64-bit x86 processor with AVX2, which nearly every PC since 2015 has. vein also uses a few libraries that most desktops already have.
 
-The three programs have to stay in the same folder. Then bind `vein` to a key. In i3:
+<details>
+<summary>If it says a library is missing</summary>
+
+| | |
+|---|---|
+| Debian, Ubuntu | `sudo apt install libpangocairo-1.0-0 libgdk-pixbuf-2.0-0 libxkbcommon-x11-0 libxcb-util1 libxcb-ewmh2 libxcb-icccm4 libxcb-cursor0 libxcb-keysyms1 libxcb-xinerama0 libstartup-notification0 libwayland-cursor0` |
+| Fedora | `sudo dnf install pango gdk-pixbuf2 libxkbcommon-x11 xcb-util xcb-util-wm xcb-util-cursor xcb-util-keysyms startup-notification libwayland-cursor` |
+| Arch | `sudo pacman -S pango gdk-pixbuf2 libxkbcommon-x11 xcb-util xcb-util-wm xcb-util-cursor xcb-util-keysyms startup-notification wayland` |
+
+</details>
+
+> [!NOTE]
+> Keep the four programs in the same folder. `vein` starts the other three when it needs them.
+
+## Usage
+
+Without options, vein shows your apps. Bind it to a key, for example in i3 or sway:
 
 ```
 bindsym $mod+d exec --no-startup-id vein
 ```
 
+Anything you do with rofi works by changing the name:
+
+```sh
+vein -show run
+vein -show window
+printf 'shut down\nrestart' | vein -dmenu -p 'What now?'
+vein -show drun -theme Arc-Dark -show-icons
+```
+
+The options are the ones in [rofi's manual](https://davatorium.github.io/rofi/current/rofi.1/), and so are the keys. Your launch history carries over, because both use the same file.
+
+> [!TIP]
+> Old scripts that call `dmenu` can use vein as well: `ln -s ~/.local/bin/vein ~/.local/bin/dmenu`
+
+## vein or rofi?
+
+If you mostly open apps and want that to be instant, use vein. If you want something that's been tested by a lot of people for over ten years, use rofi. You can have both installed.
+
+These are medians, measured against rofi 2.0.0 on an i5-13420H laptop:
+
+| Time until the list is on screen | rofi | vein |
+|---|---:|---:|
+| Apps | 26.7 ms | **0.43 ms** |
+| Apps, theme with icons | 35.2 ms | **0.66 ms** |
+| Commands (`run`) | 27.3 ms | **0.45 ms** |
+| Apps, with extra options | 27.2 ms | **16.1 ms** |
+| Window switcher | 26.5 ms | **13.4 ms** |
+| `dmenu`, 200 lines | 33.4 ms | **16.7 ms** |
+
+| Opening the app list and closing it | rofi | vein |
+|---|---:|---:|
+| Processor time | 35 ms | **0.7 ms** |
+| Processor time, theme with icons | 94 ms | **18 ms** |
+| Private memory | 5.0 MB | **0.04 MB** |
+| Private memory, theme with icons | 12.5 MB | **3.5 MB** |
+
+Where rofi is the better choice:
+
+- **It's mature.** vein is new, and it's written in an early version of Blood, a new language.
+- **It runs on more machines.** vein needs 64-bit x86, and I've only used it day to day on Void Linux with i3.
+- **The first key can be quicker.** With an elaborate theme, a key pressed right after opening takes 4.6 ms to show in vein and 3.9 ms in rofi.
+- **It supports input methods**, if your rofi was built with them. You can't type Chinese or Japanese in vein. Accent keys work.
+
+And don't expect to notice all of this. Most screens refresh every 7 to 17 ms, so you can see the difference between 27 ms and 0.4 ms, but typing feels the same in both.
+
+<details>
+<summary>How I measured</summary>
+
+Both programs take turns on a hidden 1920×1080 display, with the same config and 78 apps. The clock starts when the program is launched and stops when the right pixels are on that display. Processor time includes what the display server does. The first start after you change your theme or apps isn't in the table: vein has to draw everything once, which takes about 80 ms.
+
+`tools/bench.sh` runs the same measurements on your machine.
+
+</details>
+
 ## Themes
 
-vein uses the theme named in `~/.config/rofi/config.rasi`. rofi doesn't have to be installed.
+vein uses the theme in `~/.config/rofi/config.rasi`, and rofi doesn't have to be installed for that. rofi's own themes come with rofi, though, so to use one without it you need to copy the file.
 
 ![vein with two of rofi's own themes](docs/themes.png)
 
-The part that draws themes is rofi's own code, unmodified, with vein in place of the screen. All 33 themes that come with rofi look the same in both, and so did 20 I tried from [adi1090x/rofi](https://github.com/adi1090x/rofi). I compared screenshots after every key.
+The drawing is done by rofi's own code, so themes come out the same. I compared screenshots after every key press with all 33 themes that come with rofi and with 20 from [adi1090x/rofi](https://github.com/adi1090x/rofi).
 
-Simple themes get a shortcut: vein draws them itself, which is where the fastest times above come from. Before it does that, it checks its drawing against rofi's code, and it only takes the shortcut if they look the same. To see why a theme didn't qualify, delete `~/.cache/vein/first` and run `VEIN_WHY=1 vein`.
-
-Two things don't work. `transparency: "screenshot"` and `"background"` show black, and the buttons that switch modes do nothing. Real transparency should work with a compositor, but I haven't tested it.
-
-To use the black theme from the first picture:
+The black theme in the first picture is included. To use it:
 
 ```sh
-install -Dm644 themes/void.rasi ~/.config/rofi/themes/void.rasi
+install -Dm644 -t ~/.config/rofi/themes vein-x86_64-linux/themes/void.rasi
+echo '@theme "void"' >> ~/.config/rofi/config.rasi
 ```
-
-Then put `@theme "void"` at the end of `~/.config/rofi/config.rasi`.
 
 ## How it works
 
-rofi builds its window from scratch every time. vein saves the finished drawing instructions, so opening is: log in to the display server, send the saved file, and check that no app folder, theme file or launch count has changed since. If something has, it redraws a moment later.
+rofi builds its window from scratch on every start. vein saves the finished picture as the exact messages the display server needs. Opening is then a matter of logging in to the server and sending that file. Meanwhile vein checks that your apps, theme and history are still the same, and redraws if they aren't.
 
-- `vein` is the launcher. It talks to the X server directly and never allocates memory from the heap. When you start an app, vein turns into that app instead of staying around.
-- `vein-index` reads your `.desktop` files. It runs when an app folder changes, and once a day.
-- `vein-theme` is the part built from rofi. It reads the theme when one of its files changes, and once a day. With an elaborate theme it also runs while the window is open.
+| Program | What it does |
+|---|---|
+| `vein` | Shows the lists of apps and commands. It's written in Blood, talks to the X server directly and never uses the heap. |
+| `vein-index` | Reads your apps and commands when something about them has changed, and once a day. |
+| `vein-theme` | Reads the theme with rofi's own code. It also draws the elaborate ones while the window is open. |
+| `vein-modes` | Does everything else. This is all of rofi, with the slow parts of its start cached or left until they're needed. |
 
-The cursor stops blinking after ten seconds, and from then on vein uses no processor time until you press a key.
+When you press a key that `vein` has no answer to, such as <kbd>Ctrl</kbd>+<kbd>Tab</kbd> to switch modes, `vein-modes` takes over with your search and selection in place. On Wayland it does all the work.
 
-## Good to know
+vein keeps its files in `~/.cache/vein`, and you can delete them at any time. If you change an app's name in its `.desktop` file, it can take up to a day to show.
 
-- If you edit a `.desktop` file by hand, its new command works at once. A new name can take up to a day to show, or until something in that folder is added, removed or renamed.
-- vein keeps its files in `~/.cache/vein`. You can delete them at any time.
-- The launch history is rofi's, in `~/.cache/rofi3.druncache`.
+## Build it
 
-## Tests
+You need Blood 0.0.25, Clang, GNU ld 2.43 or newer, flex, bison, pkg-config, musl's headers and `libc.a`, and the development files of the libraries above. The scripts `theme/build.sh` and `modes/build.sh` list those by name.
 
-`blood test` runs the unit tests. The scripts in `tools` test the whole program on a hidden display, so start `tools/display.sh` first:
+```sh
+git clone https://github.com/olivrsec/vein
+cd vein
+BLOOD_MUSL_SYSROOT=/usr/lib/musl ./build.sh
+```
 
-- `tools/compare.py` compares vein with rofi, theme by theme and key by key.
-- `tools/stress.py` tries to break it with damaged files, missing folders, twelve copies started at once and random keys.
-- `tools/bench.sh` measures what's in the table above.
+`BLOOD_MUSL_SYSROOT` is the folder with musl's `include` and `lib` in it.
 
-## Licence
+`blood test` runs the unit tests. The scripts in `tools` try the whole program on a hidden display, which `tools/display.sh` starts:
 
-vein is under the [MIT licence](LICENSE). `vendor/rofi` holds code from [rofi](https://github.com/davatorium/rofi) and libnkutils, which is also MIT and belongs to their authors: see [vendor/rofi/COPYING](vendor/rofi/COPYING).
+- `modes.py` plays the same 48 scenes in rofi and vein, then compares the pictures, output and started programs.
+- `compare.py` does that for themes.
+- `stress.py` tries to break vein with damaged files, missing folders and random keys.
+
+## Thanks
+
+vein would be a lot less without [rofi](https://github.com/davatorium/rofi). Its code is in `vendor/rofi`, unmodified and under its own [MIT license](vendor/rofi/COPYING).

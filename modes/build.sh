@@ -11,11 +11,14 @@ T=bin/theme-objects; B=bin/modes-objects; R=vendor/rofi; mkdir -p $B
 SRC="$T/theme-lexer.c $T/theme-parser.c $T/resources.c $R/config/config.c $R/libgwater-xcb/libgwater-xcb.c $(ls $R/source/*.c $R/source/widgets/*.c $R/source/xcb/*.c $R/source/modes/*.c | grep -v -e wayland -e modes/run.c -e /rofi.c -e fetcher) modes/rofi_inside.c modes/run_inside.c modes/quick.c theme/icons.c theme/fonts.c"
 W=
 if [ "$WAYLAND" = 1 ]; then
-  P="$P wayland-client wayland-cursor"; W='-DVEIN_WAYLAND -DHAVE_WAYLAND_CURSOR_SHAPE'
+  P="$P wayland-client wayland-cursor"; W=-DVEIN_WAYLAND
   dir=$(pkg-config --variable=pkgdatadir wayland-protocols)
   case $dir in "$DEV_ROOT"*) ;; *) dir=$DEV_ROOT$dir ;; esac
+  # Protocols older than 1.32 don't have this one, and rofi does without it then.
+  shape="$dir/staging/cursor-shape/cursor-shape-v1.xml $dir/unstable/tablet/tablet-unstable-v2.xml"
+  if [ -e "$dir/staging/cursor-shape/cursor-shape-v1.xml" ]; then W="$W -DHAVE_WAYLAND_CURSOR_SHAPE"; else shape=; fi
   for x in "$dir/stable/xdg-shell/xdg-shell.xml" "$dir/unstable/primary-selection/primary-selection-unstable-v1.xml" "$dir/unstable/keyboard-shortcuts-inhibit/keyboard-shortcuts-inhibit-unstable-v1.xml" \
-    "$dir/staging/cursor-shape/cursor-shape-v1.xml" "$dir/unstable/tablet/tablet-unstable-v2.xml" $R/protocols/*.xml; do
+    $shape $R/protocols/*.xml; do
     n=$(basename "$x" .xml)-protocol
     wayland-scanner public-code "$x" "$B/$n.c"; wayland-scanner client-header "$x" "$B/$n.h"
     SRC="$SRC $B/$n.c"

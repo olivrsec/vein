@@ -23,6 +23,6 @@ if [ -e /vein/vein-modes ]; then
   try "vein -show drun -theme-str" /vein/vein -show drun -theme-str 'window {width: 50%;}'
   printf '#!/bin/sh\necho Beta > /tmp/started\n' > /usr/local/bin/betty; chmod +x /usr/local/bin/betty
   try "vein -show run" /vein/vein -show run
-  sh -c 'printf "Alpha\nBeta\n" | /vein/vein -dmenu -p pick > /tmp/started2' & sleep 1; xdotool type bet; sleep .3; xdotool key Return; sleep .4
+  sh -c 'printf "Alpha\nBeta\n" | /vein/vein -dmenu -i -p pick > /tmp/started2' & sleep 1; xdotool type bet; sleep .3; xdotool key Return; sleep .4
   [ "$(cat /tmp/started2)" = Beta ] && echo "ok   vein -dmenu" || echo "FAIL vein -dmenu: $(cat /tmp/started2)"
 fi
