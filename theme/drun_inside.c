@@ -61,14 +61,36 @@ static guint64 list_made(void) {
   return fine ? when : 0;
 }
 
-/* The file is rofi's own cache of apps, after the time of the list it goes with. */
+/* The file is rofi's own cache of apps, after the time of the list it goes with and a sum of the rest: rofi would believe anything it reads. */
 static FILE *vein_open(const char *path, const char *how) {
   FILE *f = (fopen)(path, how);
-  if (!f || !made) return f;
-  guint64 of = made;
-  if (*how == 'w' ? fwrite(&of, 8, 1, f) == 1 : fread(&of, 8, 1, f) == 1 && of == made) return f;
-  fclose(f);
-  return NULL;
+  guint64 head[2] = {made, 0};
+  if (f && made && (*how == 'w' ? fwrite(head, sizeof head, 1, f) != 1 : fseek(f, sizeof head, SEEK_SET))) { fclose(f); return NULL; }
+  return f;
+}
+static guint64 sum(const char *d, gsize n) {
+  guint64 h = n;
+  for (; n >= 8; d += 8, n -= 8) h = (h ^ u64(d)) * 0x9E3779B97F4A7C15ull, h ^= h >> 29;
+  for (; n; d++, n--) h = (h ^ (guint8)*d) * 1099511628211ull;
+  return h;
+}
+static gboolean sound(const char *path) {
+  char *d = NULL;
+  gsize n = 0;
+  gboolean fine = g_file_get_contents(path, &d, &n, NULL) && n > 16 && u64(d) == made && u64(d + 8) == sum(d + 16, n - 16);
+  g_free(d);
+  return fine;
+}
+static void finish(const char *part, const char *path) {
+  char *d = NULL;
+  gsize n = 0;
+  if (g_file_get_contents(part, &d, &n, NULL) && n > 16) {
+    guint64 s = sum(d + 16, n - 16);
+    memcpy(d + 8, &s, 8);
+    g_file_set_contents(path, d, n, NULL);
+  }
+  g_unlink(part);
+  g_free(d);
 }
 
 /* Anything that changes which apps are read, or what of them. */
@@ -86,7 +108,7 @@ static int vein_drun_init(Mode *sw) {
   DRunModePrivateData *pd = g_malloc0(sizeof *pd);
   // rofi's reader and writer only work with this on.
   config.drun_use_desktop_cache = TRUE;
-  if (drun_read_cache(pd, path)) {
+  if (!sound(path) || drun_read_cache(pd, path)) {
     guint64 keep = made;
     config.drun_use_desktop_cache = FALSE;
     made = 0;
@@ -94,7 +116,7 @@ static int vein_drun_init(Mode *sw) {
     made = keep;
     config.drun_use_desktop_cache = TRUE;
     write_cache(mode_get_private_data(sw), part);
-    g_rename(part, path);
+    finish(part, path);
     g_free(pd);
   } else {
     // What drun_mode_init does besides reading apps.
