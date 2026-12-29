@@ -86,6 +86,7 @@ These are medians, measured against rofi 2.0.0 on an i5-13420H laptop:
 | Time until a key press shows its results | rofi | vein |
 |---|---:|---:|
 | Apps | 2.1 ms | **0.27 ms** |
+| Apps, theme with icons | 3.9 ms | **3.6 ms** |
 | Commands (`run`) | 2.8 ms | **0.56 ms** |
 | `dmenu`, 100,000 lines | 10.7 ms | **0.7 ms** |
 | `dmenu`, 100,000 lines, fuzzy and sorted | 26.5 ms | **9.3 ms** |
@@ -101,7 +102,6 @@ Where rofi is the better choice:
 
 - **It's mature.** vein is new, and it's written in an early version of Blood, a new language.
 - **It runs on more machines.** vein needs 64-bit x86, and I've only used it day to day on Void Linux with i3.
-- **The first key can be quicker.** With an elaborate theme, a key pressed right after opening takes 4.6 ms to show in vein and 3.9 ms in rofi.
 - **It supports input methods**, if your rofi was built with them. You can't type Chinese or Japanese in vein. Accent keys work.
 
 And don't expect to notice all of this. Most screens refresh every 7 to 17 ms, so you can see the difference between 27 ms and 0.4 ms, but typing only feels different in very long lists.
@@ -162,7 +162,7 @@ BLOOD_MUSL_SYSROOT=/usr/lib/musl ./build.sh
 - `modes.py` plays the same 49 scenes in rofi and vein, then compares the pictures, output and started programs.
 - `compare.py` does that for themes.
 - `search_test.sh` compares vein's search with rofi's on random text.
-- `stress.py` tries to break vein with damaged files, missing folders and random keys.
+- `stress.py` and `damage.py` try to break vein with damaged files, missing folders and random keys.
 
 ## Thanks
 
