@@ -315,9 +315,15 @@ static gboolean beyond_vein(void) {
          !same(config.filter, "") || config.cache_dir || config.disable_history || config.max_history_size != 25 || !same(config.ignored_prefixes, "") || !same(config.run_command, "{cmd}") ||
          config.on_selection_changed || config.on_mode_changed || config.on_entry_accepted || config.on_menu_canceled || config.on_menu_error;
 }
+/** Themes can put a copy of the screen, or of its wallpaper, behind the window. We have neither. */
+static gboolean copies_screen(void) {
+  ThemeWidget *w = rofi_theme_find_widget("window", NULL, FALSE);
+  Property *p = w ? rofi_theme_find_property(w, P_STRING, "transparency", FALSE) : NULL;
+  return p && p->type == P_STRING && (!g_strcmp0(p->value.s, "screenshot") || !g_strcmp0(p->value.s, "background"));
+}
 /** Takes the place of -dump-config. A line each. */
 void vein_settings(G_GNUC_UNUSED FILE *out, G_GNUC_UNUSED gboolean changes) {
-  gboolean beyond = beyond_vein();
+  gboolean beyond = beyond_vein() || copies_screen();
   printf("drun %s\n", beyond || config.drun_show_actions || !same(config.drun_url_launcher, "xdg-open") || !same(config.run_shell_command, "{terminal} -e {cmd}") ? "no" : "yes");
   printf("run %s\n", beyond || !same(config.run_list_command, "") ? "no" : "yes");
   printf("terminal %s\n", config.terminal_emulator ? config.terminal_emulator : "");
