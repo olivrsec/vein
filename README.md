@@ -79,14 +79,21 @@ These are medians, measured against rofi 2.0.0 on an i5-13420H laptop:
 | Apps | 26.7 ms | **0.43 ms** |
 | Apps, theme with icons | 35.2 ms | **0.66 ms** |
 | Commands (`run`) | 27.3 ms | **0.45 ms** |
-| Apps, with extra options | 27.2 ms | **16.1 ms** |
+| Apps, with extra options | 27.3 ms | **13.9 ms** |
 | Window switcher | 26.5 ms | **13.4 ms** |
 | `dmenu`, 200 lines | 33.4 ms | **16.7 ms** |
+
+| Time until a key press shows its results | rofi | vein |
+|---|---:|---:|
+| Apps | 2.1 ms | **0.27 ms** |
+| Commands (`run`) | 2.8 ms | **0.56 ms** |
+| `dmenu`, 100,000 lines | 10.7 ms | **0.7 ms** |
+| `dmenu`, 100,000 lines, fuzzy and sorted | 26.5 ms | **9.3 ms** |
 
 | Opening the app list and closing it | rofi | vein |
 |---|---:|---:|
 | Processor time | 35 ms | **0.7 ms** |
-| Processor time, theme with icons | 94 ms | **18 ms** |
+| Processor time, theme with icons | 94 ms | **16 ms** |
 | Private memory | 5.0 MB | **0.04 MB** |
 | Private memory, theme with icons | 12.5 MB | **3.5 MB** |
 
@@ -97,7 +104,7 @@ Where rofi is the better choice:
 - **The first key can be quicker.** With an elaborate theme, a key pressed right after opening takes 4.6 ms to show in vein and 3.9 ms in rofi.
 - **It supports input methods**, if your rofi was built with them. You can't type Chinese or Japanese in vein. Accent keys work.
 
-And don't expect to notice all of this. Most screens refresh every 7 to 17 ms, so you can see the difference between 27 ms and 0.4 ms, but typing feels the same in both.
+And don't expect to notice all of this. Most screens refresh every 7 to 17 ms, so you can see the difference between 27 ms and 0.4 ms, but typing only feels different in very long lists.
 
 <details>
 <summary>How I measured</summary>
@@ -132,7 +139,7 @@ rofi builds its window from scratch on every start. vein saves the finished pict
 | `vein` | Shows the lists of apps and commands. It's written in Blood, talks to the X server directly and never uses the heap. |
 | `vein-index` | Reads your apps and commands when something about them has changed, and once a day. |
 | `vein-theme` | Reads the theme with rofi's own code. It also draws the elaborate ones while the window is open. |
-| `vein-modes` | Does everything else. This is all of rofi, with the slow parts of its start cached or left until they're needed. |
+| `vein-modes` | Does everything else. This is all of rofi, with a faster search, and with the slow parts of its start cached or left until they're needed. |
 
 When you press a key that `vein` has no answer to, such as <kbd>Ctrl</kbd>+<kbd>Tab</kbd> to switch modes, `vein-modes` takes over with your search and selection in place. On Wayland it does all the work.
 
@@ -152,8 +159,9 @@ BLOOD_MUSL_SYSROOT=/usr/lib/musl ./build.sh
 
 `blood test` runs the unit tests. The scripts in `tools` try the whole program on a hidden display, which `tools/display.sh` starts:
 
-- `modes.py` plays the same 48 scenes in rofi and vein, then compares the pictures, output and started programs.
+- `modes.py` plays the same 49 scenes in rofi and vein, then compares the pictures, output and started programs.
 - `compare.py` does that for themes.
+- `search_test.sh` compares vein's search with rofi's on random text.
 - `stress.py` tries to break vein with damaged files, missing folders and random keys.
 
 ## Thanks

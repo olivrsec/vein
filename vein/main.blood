@@ -6,7 +6,7 @@
 /// which only takes up memory where it's touched. Slow, rare work is left to `vein-index`, and themes too elaborate for vein to `vein-theme`.
 namespace vein
 
-const VERSION: str = "vein 0.5.0\nA launcher that looks and behaves like rofi. It takes the same options; without any it does `-show drun`.\n"
+const VERSION: str = "vein 0.6.0\nA launcher that looks and behaves like rofi. It takes the same options; without any it does `-show drun`.\n"
 /// How long the caret stays shown or hidden.
 const BLINK_MS: u64 = 1200
 /// The server says when another program, such as i3, lets go of the keyboard. In case it doesn't, ask this often, and
