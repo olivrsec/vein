@@ -1,5 +1,5 @@
-/* What vein has and rofi doesn't: a calculator, emoji and web search. They're modes like any other, so `-show calc` and -modes work, and
-   from the lists of apps and commands they're one sign away: "=2+3", ":heart", "?cats". Which one is showing is decided by theme/view_inside.c's
+/* What vein has and rofi doesn't: a calculator, emoji, web search, files, and turning the computer off. They're modes like any other, so
+   `-show calc` and -modes work, and from the lists of apps and commands they're one sign away: "=2+3", ":heart", "?cats", "/report", "!sleep". Which one is showing is decided by theme/view_inside.c's
    vein_look, before every search. A plugin or script with the same name goes first. */
 #include <fontconfig/fontconfig.h>
 #include <glib.h>
@@ -12,16 +12,20 @@
 #include "history.h"
 #include "mode-private.h"
 #include "rofi.h"
+#include "rofi-icon-fetcher.h"
 #include "settings.h"
 #include "theme.h"
+#include "widgets/textbox.h"
+#include "modes/modes.h"
 
-typedef struct { char *shown, *worth; } row;
+typedef struct { char *shown, *worth, *icon; } row;
 static GArray *rows;
 static const char *note;
 char *vein_copied;
 
-static void clear_row(gpointer r) { g_free(((row *)r)->shown); g_free(((row *)r)->worth); }
-static void add(char *shown, char *worth) { row r = {shown, worth}; g_array_append_val(rows, r); }
+static void clear_row(gpointer r) { g_free(((row *)r)->shown); g_free(((row *)r)->worth); g_free(((row *)r)->icon); }
+void vein_row(char *shown, char *worth, char *icon) { row r = {shown, worth, icon}; g_array_append_val(rows, r); }
+static void add(char *shown, char *worth) { vein_row(shown, worth, NULL); }
 
 /** A setting from `configuration { vein { ... } }`. */
 static Property *setting(PropertyType type, const char *name) {
@@ -36,7 +40,13 @@ static void fill_calc(const char *text) {
   while (*text == ' ' || *text == '=') text++;
   gboolean comma = *localeconv()->decimal_point == ',';
   struct calc c;
-  note = "A sum, <b>15% of 80</b>, <b>5 km in miles</b> or <b>255 in hex</b>";
+  note = "Enter copies it";
+  // First, or 2027-03-01 would be a sum.
+  GDateTime *now = g_date_time_new_now_local();
+  gboolean date = vein_when(text, now);
+  g_date_time_unref(now);
+  if (date) return;
+  note = "A sum, <b>15% of 80</b>, <b>5 km in miles</b>, <b>today + 90 days</b> or <b>time in Tokyo</b>";
   if (!calc(text, comma, &c)) return;
   note = "Enter copies it";
   char *t = calc_text(c.v, comma);
@@ -150,61 +160,201 @@ static gboolean address(const char *t) {
   g_free(name);
   return yes;
 }
+/* Places to look something up, by the word before it: "?yt cats". More can be added, or these changed, in `configuration { vein { yt: "..."; } }`. */
+static const struct { const char *word, *name, *url; } sites[] = {
+  {"w", "Wikipedia", "https://en.wikipedia.org/w/index.php?search=%s"}, {"yt", "YouTube", "https://www.youtube.com/results?search_query=%s"},
+  {"gh", "GitHub", "https://github.com/search?q=%s"}, {"maps", "the map", "https://www.openstreetmap.org/search?query=%s"},
+  {"aw", "the ArchWiki", "https://wiki.archlinux.org/index.php?search=%s"}, {"r", "Reddit", "https://www.reddit.com/search/?q=%s"},
+};
+static char *with(const char *url, const char *what) {
+  char **parts = g_strsplit(url, "%s", 2), *q = g_uri_escape_string(what, NULL, FALSE), *all = g_strconcat(parts[0], q, parts[0] ? parts[1] : NULL, NULL);
+  g_strfreev(parts);
+  g_free(q);
+  return all;
+}
+static void fill_site(const char *t) {
+  gsize n = strcspn(t, " ");
+  const char *what = t + n + strspn(t + n, " ");
+  if (!*what) return;
+  char *word = g_strndup(t, n);
+  Property *p = strcmp(word, "extras") && strcmp(word, "search") ? setting(P_STRING, word) : NULL;
+  const char *name = word, *url = p && strstr(p->value.s, "%s") ? p->value.s : NULL;
+  for (gsize i = 0; i < G_N_ELEMENTS(sites); i++) if (!url && !strcmp(sites[i].word, word)) { name = sites[i].name; url = sites[i].url; }
+  if (url) add(g_strdup_printf("Search %s for %s", name, what), with(url, what));
+  g_free(word);
+}
 static void fill_web(const char *text) {
   char *t = g_strstrip(g_strdup(*text == '?' ? text + 1 : text));
-  note = "Type what to look for, or an address";
-  if (*t && address(t)) {
-    note = "Enter opens it";
-    add(g_strdup_printf("Open %s", t), strstr(t, "://") ? g_strdup(t) : g_strconcat("https://", t, NULL));
-  } else if (*t) {
-    note = "Enter opens it";
+  note = "Type what to look for, or an address. <b>w</b>, <b>yt</b>, <b>gh</b>, <b>maps</b>, <b>aw</b> or <b>r</b> in front searches there";
+  if (*t) note = "Enter opens it";
+  if (*t && address(t)) add(g_strdup_printf("Open %s", t), strstr(t, "://") ? g_strdup(t) : g_strconcat("https://", t, NULL));
+  else if (*t) {
     Property *p = setting(P_STRING, "search");
-    char **parts = g_strsplit(p ? p->value.s : "https://duckduckgo.com/?q=%s", "%s", 2), *q = g_uri_escape_string(t, NULL, FALSE);
-    add(g_strdup_printf("Search for %s", t), g_strconcat(parts[0], q, parts[0] ? parts[1] : NULL, NULL));
-    g_strfreev(parts);
-    g_free(q);
+    fill_site(t);
+    add(g_strdup_printf("Search for %s", t), with(p ? p->value.s : "https://duckduckgo.com/?q=%s", t));
   }
   g_free(t);
 }
 
+// ---- files ----
+
+static void fill_files(const char *text) {
+  note = "Enter opens it, Shift+Enter shows its folder";
+  // A path from the top isn't something to look for.
+  gsize n = strcspn(text, " ");
+  char *first = g_strndup(text, n);
+  if (*text == '/' && n > 1) {
+    if (g_file_test(text, G_FILE_TEST_EXISTS) && !(g_file_test(text, G_FILE_TEST_IS_EXECUTABLE) && !g_file_test(text, G_FILE_TEST_IS_DIR))) vein_row(g_markup_printf_escaped("Open %s", text), g_strdup(text), g_strdup("document-open"));
+    else if (g_file_test(first, G_FILE_TEST_IS_EXECUTABLE) && !g_file_test(first, G_FILE_TEST_IS_DIR)) vein_row(g_markup_printf_escaped("Run %s", text), g_strconcat("!", text, NULL), g_strdup("system-run"));
+  }
+  g_free(first);
+  vein_files(*text == '/' ? text + 1 : text);
+}
+
+// ---- power ----
+
+/* Each can be replaced in `configuration { vein { lock: "command"; } }`. */
+static const struct { const char *key, *name, *words, *icon; gboolean ask; } acts[] = {
+  {"lock", "Lock", "lock screen", "system-lock-screen", FALSE},
+  {"sleep", "Sleep", "sleep suspend", "system-suspend", FALSE},
+  {"logout", "Log out", "log out logout exit quit leave", "system-log-out", TRUE},
+  {"restart", "Restart", "restart reboot", "system-reboot", TRUE},
+  {"shutdown", "Shut down", "shut down shutdown power off poweroff turn off halt", "system-shutdown", TRUE},
+};
+static int asking = -1;
+static char *asked_for;
+
+static gboolean there(const char *program) { char *p = g_find_program_in_path(program); g_free(p); return p != NULL; }
+/** The command for `acts[i]`, or NULL if there's nothing here that can do it. */
+static char *command(int i) {
+  Property *p = setting(P_STRING, acts[i].key);
+  if (p) return *p->value.s ? g_strdup(p->value.s) : NULL;
+  const char *ctl = there("systemctl") ? "systemctl" : there("loginctl") ? "loginctl" : NULL, *session = g_getenv("XDG_SESSION_ID");
+  static const char *const lockers[] = {"swaylock", "hyprlock", "betterlockscreen", "i3lock", "xsecurelock", "slock", NULL};
+  switch (i) {
+  case 0:
+    for (int k = config.backend == DISPLAY_XCB ? 2 : 0, end = config.backend == DISPLAY_XCB ? 6 : 2; k < end; k++) if (there(lockers[k])) return g_strconcat(lockers[k], k == 2 ? " -l" : NULL, NULL);
+    return NULL;
+  case 1: return ctl ? g_strconcat(ctl, " suspend", NULL) : NULL;
+  case 2:
+    if (g_getenv("SWAYSOCK")) return g_strdup("swaymsg exit");
+    if (g_getenv("HYPRLAND_INSTANCE_SIGNATURE")) return g_strdup("hyprctl dispatch exit");
+    if (g_getenv("I3SOCK")) return g_strdup("i3-msg exit");
+    return session && there("loginctl") ? g_strconcat("loginctl terminate-session ", session, NULL) : NULL;
+  case 3: return ctl ? g_strconcat(ctl, " reboot", NULL) : NULL;
+  default: return ctl ? g_strconcat(ctl, " poweroff", NULL) : NULL;
+  }
+}
+static void fill_power(const char *text) {
+  if (asking >= 0 && !g_strcmp0(text, asked_for)) {
+    note = "Everything that's open will be closed";
+    vein_row(g_strdup("No, go back"), g_strdup("no"), g_strdup("go-previous"));
+    vein_row(g_strdup_printf("Yes, %c%s", g_ascii_tolower(*acts[asking].name), acts[asking].name + 1), g_strdup_printf("%d", asking), g_strdup(acts[asking].icon));
+    return;
+  }
+  asking = -1;
+  note = "What should the computer do?";
+  char *low = g_ascii_strdown(text + (*text == '!'), -1), **words = g_strsplit(low, " ", -1);
+  for (int i = 0; i < (int)G_N_ELEMENTS(acts); i++) {
+    gboolean fits = TRUE;
+    for (char **w = words; *w; w++) {
+      const char *c = strstr(acts[i].words, *w);
+      while (c && c != acts[i].words && c[-1] != ' ') c = strstr(c + 1, *w);
+      if (**w && !c) fits = FALSE;
+    }
+    char *it = fits ? command(i) : NULL;
+    if (it) vein_row(g_strdup(acts[i].name), g_strdup_printf("%d", i), g_strdup(acts[i].icon));
+    g_free(it);
+  }
+  g_strfreev(words);
+  g_free(low);
+}
+static ModeMode do_power(int i, const char *text) {
+  if (i < 0) { asking = -1; return RELOAD_DIALOG; }
+  if (acts[i].ask && asking < 0) {
+    asking = i;
+    g_free(asked_for);
+    asked_for = g_strdup(text);
+    return RELOAD_DIALOG;
+  }
+  char *it = command(i);
+  gboolean ok = it && helper_execute_command(NULL, it, FALSE, NULL);
+  g_free(it);
+  return ok ? MODE_EXIT : RELOAD_DIALOG;
+}
+
 // ---- what they share ----
 
-extern Mode calc_mode, emoji_mode, web_mode;
-Mode *const vein_modes[] = {&calc_mode, &emoji_mode, &web_mode, NULL};
+extern Mode calc_mode, emoji_mode, web_mode, files_mode, power_mode;
+Mode *const vein_modes[] = {&calc_mode, &emoji_mode, &web_mode, &files_mode, &power_mode, NULL};
 gboolean vein_is_extra(const Mode *m) { for (int i = 0; vein_modes[i]; i++) if (m == vein_modes[i]) return TRUE; return FALSE; }
-Mode *vein_asked_for(const char *text) {
+Mode *vein_asked_for(const Mode *base, const char *text) {
   Mode *m = *text == '=' ? &calc_mode : *text == ':' ? &emoji_mode : *text == '?' ? &web_mode : NULL;
+  // Among the commands a "/" starts one, and in combi a "!" picks a mode.
+  if (*text == '/' && base != &run_mode) m = &files_mode;
+  if (*text == '!' && base != &combi_mode) m = &power_mode;
   return m && vein_wanted() ? m : NULL;
 }
 void vein_fill(Mode *m, const char *text) {
   if (!rows) { rows = g_array_new(FALSE, FALSE, sizeof(row)); g_array_set_clear_func(rows, clear_row); }
   g_array_set_size(rows, 0);
-  if (m == &calc_mode) fill_calc(text); else if (m == &emoji_mode) fill_emoji(text); else fill_web(text);
+  if (m == &calc_mode) fill_calc(text); else if (m == &emoji_mode) fill_emoji(text); else if (m == &files_mode) fill_files(text); else if (m == &power_mode) fill_power(text); else fill_web(text);
 }
 
 static int start(G_GNUC_UNUSED Mode *m) { return TRUE; }
 static void stop(G_GNUC_UNUSED Mode *m) {}
 static unsigned int count(G_GNUC_UNUSED const Mode *m) { return rows ? rows->len : 0; }
 static row *at(unsigned int i) { return &g_array_index(rows, row, i); }
+static Mode *held_mode;
+static char *held_text, *held;
+void vein_hold(Mode *m, const char *text, unsigned int i) {
+  // More files come in while someone may be on their way down the list. The first row is always the best one so far.
+  gboolean same = m == held_mode && !g_strcmp0(text, held_text) && m == &files_mode && i && i < count(m);
+  g_free(held);
+  held = same ? g_strdup(at(i)->worth) : NULL;
+  held_mode = m;
+  g_free(held_text);
+  held_text = g_strdup(text);
+}
+int vein_held(void) {
+  if (held) for (guint i = 0; i < rows->len; i++) if (!strcmp(at(i)->worth, held)) return i;
+  // A question starts at "No".
+  return asking >= 0 && held_mode == &power_mode ? 0 : -1;
+}
 // They come here already picked and sorted.
 static int match(G_GNUC_UNUSED const Mode *m, G_GNUC_UNUSED rofi_int_matcher **t, G_GNUC_UNUSED unsigned int i) { return TRUE; }
-static char *shown(G_GNUC_UNUSED const Mode *m, unsigned int i, G_GNUC_UNUSED int *state, G_GNUC_UNUSED GList **l, int get) { return get && i < count(m) ? g_strdup(at(i)->shown) : NULL; }
+static char *shown(const Mode *m, unsigned int i, int *state, G_GNUC_UNUSED GList **l, int get) { if (m == &files_mode) *state |= MARKUP; return get && i < count(m) ? g_strdup(at(i)->shown) : NULL; }
 static char *worth(G_GNUC_UNUSED const Mode *m, unsigned int i) { return i < count(m) ? g_strdup(at(i)->worth) : g_strdup(""); }
+static cairo_surface_t *picture(const Mode *m, unsigned int i, unsigned int height) {
+  if (i >= count(m)) return NULL;
+  const char *name = at(i)->icon ? at(i)->icon : m == &calc_mode ? "accessories-calculator" : m == &web_mode ? "web-browser" : NULL;
+  return name ? rofi_icon_fetcher_get(rofi_icon_fetcher_query(name, height)) : NULL;
+}
 static char *message(G_GNUC_UNUSED const Mode *m) { return g_strdup(note); }
 static char *no_search(G_GNUC_UNUSED Mode *m, G_GNUC_UNUSED const char *t) { return g_strdup(""); }
 
-static ModeMode result(Mode *m, int what, G_GNUC_UNUSED char **input, unsigned int i) {
+static gboolean open_it(const char *what) {
+  char **words = g_new0(char *, 3);
+  words[0] = g_strdup(config.drun_url_launcher);
+  words[1] = g_strdup(what);
+  // This frees them.
+  return helper_execute(NULL, words, "", config.drun_url_launcher, NULL);
+}
+static ModeMode result(Mode *m, int what, char **input, unsigned int i) {
   if (what & MENU_CANCEL) return MODE_EXIT;
   if (what & MENU_CUSTOM_COMMAND) return what & MENU_LOWER_MASK;
   if (!(what & MENU_OK) || i >= count(m)) return RELOAD_DIALOG;
   const char *it = at(i)->worth;
-  if (m == &web_mode) {
-    char **words = g_new0(char *, 3);
-    words[0] = g_strdup(config.drun_url_launcher);
-    words[1] = g_strdup(it);
-    // This frees them.
-    return helper_execute(NULL, words, "", config.drun_url_launcher, NULL) ? MODE_EXIT : RELOAD_DIALOG;
+  if (m == &power_mode) return do_power(*it == 'n' ? -1 : atoi(it), *input);
+  if (m == &files_mode && *it == '!') return helper_execute_command(NULL, it + 1, FALSE, NULL) ? MODE_EXIT : RELOAD_DIALOG;
+  if (m == &files_mode) {
+    char *in = what & MENU_CUSTOM_ACTION ? g_path_get_dirname(it) : g_strdup(it);
+    gboolean ok = open_it(in);
+    if (ok) vein_opened(it);
+    g_free(in);
+    return ok ? MODE_EXIT : RELOAD_DIALOG;
   }
+  if (m == &web_mode) return open_it(it) ? MODE_EXIT : RELOAD_DIALOG;
   if (!vein_can_copy()) { note = "Copying on Wayland needs <b>wl-copy</b>, from wl-clipboard"; rofi_view_error_dialog(note, TRUE); return RELOAD_DIALOG; }
   vein_copied = g_strdup(it);
   if (m == &emoji_mode) {
@@ -218,7 +368,9 @@ static ModeMode result(Mode *m, int what, G_GNUC_UNUSED char **input, unsigned i
 }
 
 #define EXTRA(sym, n) Mode sym = {.name = n, .cfg_name_key = "display-" n, ._init = start, ._destroy = stop, ._get_num_entries = count, ._result = result, ._token_match = match, \
-  ._get_display_value = shown, ._get_completion = worth, ._preprocess_input = no_search, ._get_message = message, .type = MODE_TYPE_SWITCHER}
+  ._get_display_value = shown, ._get_completion = worth, ._get_icon = picture, ._preprocess_input = no_search, ._get_message = message, .type = MODE_TYPE_SWITCHER}
 EXTRA(calc_mode, "calc");
 EXTRA(emoji_mode, "emoji");
 EXTRA(web_mode, "web");
+EXTRA(files_mode, "files");
+EXTRA(power_mode, "power");

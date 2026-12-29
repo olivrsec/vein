@@ -2,7 +2,7 @@
 /// leaves out Blood's program startup; see `start.blood`.
 Package {
     name: "vein"
-    version: "0.7.0"
+    version: "0.8.0"
     deps: [Dep { name: "veinkit" }]
     ffi: Ffi {
         symbols: [

@@ -92,7 +92,7 @@ pub fn work(mut s: Session, args: [u8], mut state: [u8], mut input: [u8], mut ou
                     if r != x11.NONE && s.packet(input, r) == s.keys_len + 32 { for i in 0..s.keys_len { input[s.keys_at + i] = input[r + 32 + i] } }
                 }
                 // vein's own extras, each called for by a sign. See modes/extra.c.
-                if next == .Redraw && s.field.len != 0 && (s.field.text[0] == '=' || s.field.text[0] == ':' || s.field.text[0] == '?') && !list.plain(index) { next = s.hand_over(0, x11.NONE, state, mut tmp) }
+                if next == .Redraw && s.field.len != 0 && is_sign(s.field.text[0], s.kind) && !list.plain(index) { next = s.hand_over(0, x11.NONE, state, mut tmp) }
                 if next is .Leave(code) { return if code == QUIT { s.leave(args, mut state, mut out, mut tmp, mut rank, index, letters) } else { code } }
                 if next == .Redraw { redraw = true }
                 // Waiting for answers above can have moved the queue, but this packet is still its first.
@@ -788,4 +788,9 @@ priv fn Session.click(mut s: Session, e: [u8], args: [u8], mut state: [u8], mut 
     s.click_time = time
     s.selected = i
     if double { s.press(.Accept, args, mut state, mut out, mut tmp, mut rank, index, letters) } else { .Redraw }
+}
+
+/// Whether `c`, typed first, calls for one of the extras. Among the commands a "/" starts one.
+fn is_sign(c: u8, kind: u32) -> bool {
+    return c == '=' || c == ':' || c == '?' || c == '!' || (c == '/' && kind == 0)
 }

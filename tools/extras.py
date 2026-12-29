@@ -1,4 +1,4 @@
-"""Tests what vein has and rofi doesn't: the calculator, emoji, web search, forgiving search, and taking over without losing a key.
+"""Tests what vein has and rofi doesn't: the calculator, emoji, web search, files, power, forgiving search, and taking over without losing a key.
 Usage: extras.py [ROUNDS of fast typing]. Needs what box.sh does, and xdotool, xclip, maim and Pillow."""
 import os,random,shutil,subprocess,sys,tempfile,time
 from PIL import Image
@@ -6,7 +6,7 @@ from lib import *
 T=tempfile.mkdtemp(prefix='vein-extras-');log=T+'/log'
 for d in('bin','run','cache','home/.config/rofi','data/applications'): os.makedirs(f'{T}/{d}')
 def script(n,body): open(f'{T}/bin/{n}','w').write('#!/bin/sh\n'+body);os.chmod(f'{T}/bin/{n}',0o755)
-for n in('probe','xdg-open','fierfix'): script(n,f'printf "%s|" "${{0##*/}}" "$@" >> {log}; echo >> {log}\n')
+for n in('probe','xdg-open','fierfix','systemctl'): script(n,f'printf "%s|" "${{0##*/}}" "$@" >> {log}; echo >> {log}\n')
 script('mine','if [ -n "$1" ]; then echo "mine $1" >> '+log+'; exit; fi\necho one\n')
 for i,n in(('firefox','Firefox'),('files','File Manager'),('chrome','Google Chrome'),('studio','Visual Studio')): open(f'{T}/data/applications/{i}.desktop','w').write(f'[Desktop Entry]\nType=Application\nName={n}\nExec=probe {i}\n')
 E=env(T+'/cache',HOME=T+'/home',XDG_CONFIG_HOME=T+'/home/.config',XDG_DATA_HOME=T+'/data',XDG_DATA_DIRS='/nonexistent',XDG_RUNTIME_DIR=T+'/run',PATH=f'{T}/bin:/usr/bin')
@@ -63,6 +63,47 @@ config('vein { extras: false; }\n');run('Escape',wait=1.2);copy('old')
 r=run('+=1+1','Return');same('turned off: signs',(r[1],pasted()),('','old'))
 r=run('+fierfox','Return');same('turned off: slips',(r[0],r[1]),('still open',''))
 config();run('Escape',wait=1.2)
+# Files. The names have accents, spaces, signs that mean something elsewhere, and a folder that's left out.
+H=T+'/home'
+for f in('Documents/Relatório de Gestão.pdf','Documents/2026/report final.txt','Documents/report.txt','a/b/c/d/deep <i>&.txt','.secret/report.txt','node_modules/report.js','Pictures/holiday/one.txt'):
+    os.makedirs(os.path.dirname(f'{H}/{f}'),exist_ok=True);open(f'{H}/{f}','w').write('x')
+opened=lambda f:f'xdg-open|{H}/{f}|\n'
+r=run('+/report','Return');same('files: the name that starts with it',r[1],opened('Documents/report.txt'))
+r=run('+/gestao','Return');same('files: accents',r[1],opened('Documents/Relatório de Gestão.pdf'))
+r=run('+/2026 fin','Return');same('files: a word of the folder',r[1],opened('Documents/2026/report final.txt'))
+r=run('+/deep <i','Return');same('files: signs',r[1],opened('a/b/c/d/deep <i>&.txt'))
+r=run('+/deep','shift+Return');same('files: its folder',r[1],opened('a/b/c/d'))
+r=run('+/holiday','Return');same('files: a folder',r[1],opened('Pictures/holiday'))
+r=run('+/secret','Return');same('files: hidden ones are left out',(r[0],r[1]),('still open',''))
+r=run('+/report.js','Return');same('files: node_modules is left out',(r[0],r[1]),('still open',''))
+run('+/final','Return');run('+/final','Return');r=run('+/report','Return');same('files: one used before goes first',r[1],opened('Documents/2026/report final.txt'))
+r=run('+/','Return');same('files: without a name, the one used most',r[1],opened('Documents/2026/report final.txt'))
+r=run('Return',args=['-show','files']);same('-show files',r[1],opened('Documents/2026/report final.txt'))
+r=run(f'+{T}/bin/probe a b','Return');same('files: a program by its path still runs',r[1],'probe|a|b|\n')
+r=run(f'+{H}/Documents/report.txt','Return');same('files: a file by its path',r[1],opened('Documents/report.txt'))
+r=run(f'+{T}/bin/probe','Return',args=['-show','run']);same('files: not from the commands',r[1],'probe|\n')
+r=run('+/deep','ctrl+c','Escape');same('files: Ctrl+C copies the path',pasted(),f'{H}/a/b/c/d/deep <i>&.txt')
+for i in range(30000):
+    if i%100==0: os.makedirs(f'{H}/many/{i}')
+    open(f'{H}/many/{i-i%100}/file{i}','w')
+r=run('+/file29999','Return',wait=.05);same('files: 30,000',r[1],opened('many/29900/file29999'))
+shutil.rmtree(H+'/many')
+# Power, with a stand-in for the program that does it.
+r=run('+!sle','Return');same('power: sleep',r[1],'systemctl|suspend|\n')
+r=run('+!shut','Return','Return');same('power: Enter twice does nothing',(r[0],r[1]),('still open',''))
+r=run('+!shut','Return','Down','Return');same('power: shut down',r[1],'systemctl|poweroff|\n')
+r=run('+!reb','Return','Down','Return');same('power: restart',r[1],'systemctl|reboot|\n')
+r=run('+!reb','Return','BackSpace','Down','Return');same('power: typing on takes the question away',r[1],'')
+r=run('+!restart','Return','Down','Return',args=['-show','run']);same('power: from the commands',r[1],'systemctl|reboot|\n')
+r=run('+!w sleep','Return',args=['-show','combi','-modes','combi','-combi-modes','drun,run']);same("power: not in combi, where ! is rofi's",r[1],'')
+config('vein { sleep: "probe zzz";\nshutdown: "";\nyt: "https://example.org/v?q=%s"; }\n');run('Escape',wait=1.2)
+r=run('+!sle','Return');same('power: own command',r[1],'probe|zzz|\n')
+r=run('+!shut','Return');same('power: one taken out',(r[0],r[1]),('still open',''))
+r=run('+?yt a b','Return');same('web: own site',r[1],'xdg-open|https://example.org/v?q=a%20b|\n')
+r=run('+?gh vein','Return');same('web: a site',r[1],'xdg-open|https://github.com/search?q=vein|\n')
+r=run('+?gh vein','Down','Return');same('web: or everywhere',r[1],'xdg-open|https://duckduckgo.com/?q=gh%20vein|\n')
+config();run('Escape',wait=1.2)
+r=run('+=2027-03-01 + 2 weeks','Return');same('a date',pasted(),'2027-03-15')
 # Another window has the focus. It must never see a key, also not in the moment that one program turns into the other.
 LISTEN='''
 import ctypes as C,time

@@ -19,7 +19,7 @@ vein reads your rofi config, uses your rofi themes and takes the same options. C
 - **Apps and commands** (`drun` and `run`) open in under a millisecond.
 - **Everything else in rofi works too**: window switcher, `dmenu`, `ssh`, file browser, combi, scripts and plugins. These open about twice as fast as in rofi.
 - **Any `.rasi` theme** looks the way it does in rofi.
-- **A few extras rofi doesn't have**: a calculator, emoji, web search, and a search that forgives typos.
+- **A few extras rofi doesn't have**: a calculator, file search, emoji, web search, a power menu, and a search that forgives typos.
 - **Nothing stays running.** There's no background service, and when you start an app, vein turns into it.
 
 ## Install
@@ -71,25 +71,34 @@ The options are the ones in [rofi's manual](https://davatorium.github.io/rofi/cu
 
 ### Extras
 
-These work right in the list of apps or commands:
+Start with one of these signs, right in the list of apps:
+
+![Finding a file, counting days, and the power menu](docs/extras.png)
 
 | Type | Get |
 |---|---|
 | `=15% of 80` | The answer. <kbd>Enter</kbd> copies it. Also does `5 km in miles`, `100 f in c`, `sqrt(2)` and `255 in hex`. |
+| `=today + 90 days` | Dates and times: `days until 25 dec`, `3 weeks ago`, `friday`, `time in Tokyo`. |
+| `/report` | Files and folders in your home folder. <kbd>Enter</kbd> opens one, <kbd>Shift</kbd>+<kbd>Enter</kbd> its folder. With only `/` you get the ones you used last. |
 | `:heart` | Emoji by name. <kbd>Enter</kbd> copies the one you pick, and the ones you use most come first. |
-| `?cats` | A web search. If you type an address, such as `?github.com`, it opens that. |
+| `?cats` | A web search. If you type an address, such as `?github.com`, it opens that. `?yt cats` searches YouTube. There's also `w` for Wikipedia, `gh` for GitHub, `maps`, `aw` for the ArchWiki and `r` for Reddit. |
+| `!` | Lock, sleep, log out, restart and shut down, as far as your system can. It asks before it closes anything. |
 | `fierfox` | Firefox. If no app matches, vein lists the ones with the closest names. |
 
-You can also open the first three by themselves, with `vein -show calc`, `emoji` or `web`. They can be changed in `config.rasi`, and rofi ignores this part:
+The signs work in the list of commands too, except `/`, which starts a command there. You can also open them by themselves, with `vein -show calc`, `files`, `emoji`, `web` or `power`. They can be changed in `config.rasi`, and rofi ignores this part:
 
 ```css
 configuration {
     vein {
         search: "https://www.google.com/search?q=%s";
+        dict: "https://en.wiktionary.org/wiki/%s"; /* a site of your own: ?dict cat */
+        lock: "i3lock -c 000000"; /* also sleep, logout, restart and shutdown */
         extras: false; /* no extras at all, exactly like rofi */
     }
 }
 ```
+
+The file search reads your home folder each time, so there's no index that can be out of date. With 265,000 files that takes under half a second here, and the first results are there sooner. It leaves out hidden files and `node_modules`.
 
 Emoji need a font that has them, such as Noto Color Emoji. On Wayland, copying needs `wl-copy` from wl-clipboard. On X11, a copied text lives in the program it came from, so a tiny process stays behind until you copy something else.
 
@@ -186,7 +195,8 @@ BLOOD_MUSL_SYSROOT=/usr/lib/musl ./build.sh
 
 - `modes.py` plays the same 49 scenes in rofi and vein, then compares the pictures, output and started programs.
 - `compare.py` does that for themes.
-- `extras.py` tries the calculator, emoji, web search and typos, and types very fast to check that no key gets lost.
+- `extras.py` tries the calculator, files, emoji, web search, power menu and typos, and types very fast to check that no key gets lost.
+- `wayland.py` tries vein on Wayland, in a sway without a screen.
 - `calc_test.sh` tests the calculator by itself.
 - `search_test.sh` compares vein's search with rofi's on random text.
 - `stress.py` and `damage.py` try to break vein with damaged files, missing folders and random keys.

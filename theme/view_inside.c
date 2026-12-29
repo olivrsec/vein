@@ -1,6 +1,6 @@
 /* rofi's view with two things added before and after each search; everything else is as in rofi. Used in vein-theme and vein-modes.
 
-   - Before: in vein-modes, "=", ":" and "?" bring up the modes in modes/extra.c.
+   - Before: in vein-modes, "=", ":", "?", "/" and "!" bring up the modes in modes/extra.c.
    - After: if no app matches, those whose names are closest to what was typed are listed. */
 #include <glib.h>
 #include "rofi.h"
@@ -12,18 +12,23 @@
 
 static void vein_look(RofiViewState *s);
 static void vein_guess(RofiViewState *s);
+static void vein_hold_on(RofiViewState *s);
 // These are the first and the last thing a search does, and view.c does neither anywhere else.
 #define g_timer_new() (vein_look(state), g_timer_new())
-#define listview_set_num_elements(l, n) (vein_guess(state), listview_set_num_elements(l, state->filtered_lines))
+#define listview_set_num_elements(l, n) (vein_guess(state), listview_set_num_elements(l, state->filtered_lines), vein_hold_on(state))
 #ifdef VEIN_MODES
 #include "xcb.h"
 #include "extra.h"
-// rofi's Ctrl+C copies, but only for as long as the window is open.
+// rofi's Ctrl+C copies, but only for as long as the window is open, and not on Wayland. There, this is all
+// it does with `data`; pasting asks for the same thing, but has none.
+static char *const data = NULL;
 #define xcb_stuff_set_clipboard(t) (g_free(vein_copied), vein_copied = g_strdup(t), xcb_stuff_set_clipboard(t))
+#define DISPLAY_WAYLAND (data ? (void)(g_free(vein_copied), vein_copied = g_strdup(data)) : (void)0, DISPLAY_WAYLAND)
 #endif
 #include "source/view.c"
 #undef g_timer_new
 #undef listview_set_num_elements
+#undef DISPLAY_WAYLAND
 
 #ifdef VEIN_MODES
 /* The list the sign was typed in, while one of ours is shown in its place. */
@@ -35,7 +40,7 @@ static void vein_look(RofiViewState *s) {
   if (!s->sw || !s->text) return;
   const char *text = s->text->text;
   Mode *base = home && vein_is_extra(s->sw) ? home : s->sw, *want = base;
-  if (base == &drun_mode || base == &run_mode || base == &combi_mode) { Mode *m = vein_asked_for(text); if (m) want = m; }
+  if (base == &drun_mode || base == &run_mode || base == &combi_mode) { Mode *m = vein_asked_for(base, text); if (m) want = m; }
   if (want != s->sw) {
     home = want == base ? NULL : base;
     s->sw = want;
@@ -47,10 +52,19 @@ static void vein_look(RofiViewState *s) {
   // Ours come in the right order already.
   if (now && !ours) { sorted = config.sort; config.sort = FALSE; } else if (!now && ours) config.sort = sorted;
   ours = now;
-  if (now) { vein_fill(want, text); s->reload = TRUE; }
+  if (now) {
+    unsigned int row = listview_get_selected(s->list_view);
+    vein_hold(want, text, row < s->filtered_lines ? s->line_map[row] : 0);
+    vein_fill(want, text); s->reload = TRUE;
+  }
+}
+static void vein_hold_on(RofiViewState *s) {
+  int row = s->sw && vein_is_extra(s->sw) ? vein_held() : -1;
+  if (row >= 0) listview_set_selected(s->list_view, row);
 }
 #else
 static void vein_look(G_GNUC_UNUSED RofiViewState *s) {}
+static void vein_hold_on(G_GNUC_UNUSED RofiViewState *s) {}
 #endif
 
 /** Whether the user wants more than rofi has: `configuration { vein { extras: false; } }` turns it off. */
