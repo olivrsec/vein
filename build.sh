@@ -14,5 +14,5 @@ clang --target=x86_64-unknown-linux-musl -static -nostdlib -s \
   -Wl,--gc-sections,-z,norelro,-z,noseparate-code,--build-id=none,--defsym=main=0,--section-ordering-file=order.ld \
   "$BLOOD_MUSL_SYSROOT/lib/crt1.o" "$lib" "$BLOOD_MUSL_SYSROOT/lib/libc.a" -o bin/vein
 blood build veinindex.main --opt s --target x86_64-unknown-linux-musl -o bin/vein-index
-# The part made from rofi's source, for themes. It needs more: see theme/build.sh.
-./theme/build.sh
+# The parts made from rofi's source. They need more: see theme/build.sh. HELPERS=0 leaves them out.
+[ "${HELPERS:-1}" = 0 ] || ./theme/build.sh
