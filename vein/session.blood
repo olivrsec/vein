@@ -22,6 +22,10 @@ pub struct Span { from: u64, to: u64 }
 @derive(Copy)
 pub struct Session {
     fd: i32
+    /// What it lists: 0 apps, 1 commands.
+    kind: u32
+    /// Whether this is a Wayland session.
+    wayland: bool
     /// Address of `tmp`, for handing texts in it to other programs.
     tmp_at: u64
     out_at: u64

@@ -443,6 +443,31 @@ priv fn save_look(t: vein.Session, mut state: [u8], mut cover: [u8], letters: [u
     u.paint(mut state, solid(l.caret_rgb), [caret])
 }
 
+/// Saves, instead of a picture, that what's listed is up to `vein-modes`: a head with an empty stream.
+pub fn save_left(s: vein.Session, mut state: [u8], index: [u8]) needs { vein.sys.Sys } {
+    let stamps = vein.list.stamps(index)
+    let end = HEAD + stamps.len()
+    if end + 8 > vein.THEME_STAMPS { return }
+    for i in 0..HEAD { state[i] = 0 }
+    let _ = veinkit.put(mut state, 0, MAGIC)
+    veinkit.put32(mut state, 16, end.to_u32())
+    veinkit.put64(mut state, 40, s.env_hash)
+    veinkit.put64(mut state, 56, vein.sys.now() + TRUST_SECONDS)
+    veinkit.put32(mut state, 72, HEAD.to_u32())
+    veinkit.put32(mut state, 76, stamps.len().to_u32())
+    let _ = veinkit.put(mut state, HEAD, stamps)
+    let path: [u8; 600] = [0; 600]
+    let _ = vein.path_in(s, "vein/first\0", mut path)
+    let _ = vein.sys.save(path, state[0..end], "", "", "")
+}
+
+/// Whether the head says that, and still holds.
+pub fn left_to_others(s: vein.Session, d: [u8]) -> bool needs { vein.sys.Sys } {
+    let end = HEAD + veinkit.u32_at(d, 76).to_u64()
+    d[0..4].eq(MAGIC) && veinkit.u32_at(d, 20) == 0 && veinkit.u16_at(d, 24) == 0 && end <= d.len() && veinkit.u32_at(d, 16).to_u64() == end && veinkit.u64_at(d, 40) == s.env_hash &&
+        veinkit.u64_at(d, 56) > vein.sys.now() && vein.list.unchanged(d[HEAD..end])
+}
+
 /// Takes in the head of a saved opening whose stream has been sent.
 pub fn adopt(mut s: vein.Session, state: [u8]) {
     let before = s.seq

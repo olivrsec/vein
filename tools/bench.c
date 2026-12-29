@@ -46,7 +46,7 @@ int main(int ac,char**av){if(getenv("BENCH_LOG")){lg=fopen(getenv("BENCH_LOG"),"
   if(r<0){usleep(700000);grab(want[0][w]);if(k1){key(39);usleep(300000);grab(want[1][w]);}}
   else{a=until(want[0][w],t0);if(lg)fprintf(lg,"%s %.6f %.6f\n",name[w],t0,t0+a);usleep(20000);if(k1){drain();double t1=now();key(39);k=until(want[1][w],t1);usleep(5000);}}
   key(9);int st;struct rusage u;wait4(p,&st,0,&u);
-  if(r>=0){if(a<0||k<0||st)bad[w]++;else{int i=n[w]++;v[0][w][i]=a;v[1][w][i]=k;v[2][w][i]=(u.ru_utime.tv_sec+u.ru_stime.tv_sec)*1e3+(u.ru_utime.tv_usec+u.ru_stime.tv_usec)/1e3;v[3][w][i]=u.ru_maxrss/1024.0;}}
+  if(r>=0){if(a<0||k<0||(st&&st!=256))bad[w]++;else{int i=n[w]++;v[0][w][i]=a;v[1][w][i]=k;v[2][w][i]=(u.ru_utime.tv_sec+u.ru_stime.tv_sec)*1e3+(u.ru_utime.tv_usec+u.ru_stime.tv_usec)/1e3;v[3][w][i]=u.ru_maxrss/1024.0;}}
   usleep(15000);}
  const char*what[]={"start to app list on screen (ms)","key press to new results (ms)","CPU time per launch (ms)","peak memory (MB)"};
  for(int m=0;m<4;m++){printf("%s\n",what[m]);for(int w=0;w<nc;w++){int k=n[w];if(!k||(m==1&&name[w][0]=='!'))continue;double*d=v[m][w];qsort(d,k,8,cmp);printf("  %-16s median %7.3f  best 1%% %7.3f  p95 %7.3f  worst %7.3f\n",name[w],d[k/2],d[k/100],d[(int)(k*.95)],d[k-1]);}}

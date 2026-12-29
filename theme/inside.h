@@ -24,6 +24,11 @@ struct vein_list {
   textbox *text;
 };
 struct vein_list vein_list_look(listview *l);
+/** The same for the command list: its name, 0x1f, and what runs it, as in the history. */
+const char *vein_run_id(const void *data, unsigned int line);
+extern Mode run_mode;
+/** Whether the configuration changes what the mouse does. */
+gboolean vein_mouse_changed(void);
 /** Lists the keys the configuration binds, or none when they are rofi's own. Answers how many. */
 unsigned vein_bindings(guint8 *out, unsigned most);
 /** Writes down what was learned about icons, if anything. */

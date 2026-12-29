@@ -1,0 +1,62 @@
+/// The commands rofi's `run` mode lists: every program in `PATH`, and what was typed and run before.
+namespace veinindex.commands
+
+/// Something to list. Its id is a line of rofi's history without the count: the text, 0x1f, and the command.
+priv fn listed(text: str, command: str, words: Vec<u8>, passing: bool) -> Vec<u8> {
+    let a = veinindex.apps.App {
+        id: "$text\x1f$command", name: text.clone(), generic: "", exec: "", url: "", dir: "", file: "", categories: [], keywords: [], terminal: false, modified_ns: 0,
+    }
+    veinindex.entry(a, [], words, passing)
+}
+
+pub fn quoted(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
+
+priv fn cache() -> str needs { std.sys.Env } {
+    let own = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
+    if own.is_empty() { "${std.sys.Env.var("HOME") ?? ""}/.cache" } else { own }
+}
+
+/// Adds a record for each command, by name, and each folder with when it was modified.
+pub fn load(path: Vec<str>, mut records: Vec<Vec<u8>>, mut folders: Vec<(str, u64)>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let names: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for dir in path {
+        if dir.is_empty() { continue }
+        let full = if dir.starts_with("~/") { "$home${dir[1..]}" } else { dir.clone() }
+        folders.push((full.clone(), veinindex.apps.modified(full)))
+        // As rofi: anything in a system folder is taken to be a program.
+        let own = !home.is_empty() && full.starts_with(home)
+        let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(full) ?? []
+        for e in entries {
+            if e.name.starts_with(".") || e.kind is .Dir || seen.contains(e.name) { continue }
+            if own && !veinindex.apps.runnable("$full/${e.name}") { continue }
+            let _ = seen.insert(e.name.clone())
+            names.push(e.name.clone())
+        }
+    }
+    names.sort()
+    for n in names {
+        let words = std.bytes.of_str("$n\0")
+        let copy: Vec<u8> = []
+        copy.push_bytes(words)
+        let r = listed(n, quoted(n), copy, false)
+        if !r.is_empty() { records.push(move r) }
+    }
+    let read: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read("${cache()}/rofi-4.runcache")
+    let .Ok(history) = read else { return }
+    for line in std.text.from_utf8_lossy(history).split("\n") {
+        let space = line.find(" ") ?? line.len()
+        if space == line.len() { continue }
+        let rest = line[space + 1..]
+        let cut = rest.find("\x1f") ?? rest.len()
+        let text = rest[..cut]
+        if text.is_empty() || seen.contains(text) { continue }
+        let command = if cut < rest.len() { rest[cut + 1..] } else { text }
+        let words = Vec.filled<u8>(2 * command.len() + 16, 0)
+        let .Some(size) = veinkit.split(std.bytes.of_str(command), mut words) else { continue }
+        words.truncate(size)
+        let r = listed(text, command, words, true)
+        if !r.is_empty() { records.push(move r) }
+    }
+}

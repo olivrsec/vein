@@ -144,6 +144,16 @@ pub fn in_history(text: [u8], id: [u8]) -> bool {
     false
 }
 
+/// Whether the configuration needs `vein-modes`.
+pub fn beyond(d: [u8]) -> bool { veinkit.u32_at(d, 40) != 0 }
+
+/// Whether the history has something the index doesn't.
+pub fn stranger(d: [u8], history: [u8]) -> bool {
+    let l: [Launch; 64] = [Launch { count: 0, from: 0, to: 0 }; 64]
+    for i in 0..read_history(history, mut l) { if find_id(d, history[l[i].from..l[i].to]) is .None { return true } }
+    false
+}
+
 /// Writes the display order, launched apps first and then the rest by name, as 2-byte numbers.
 pub fn arrange(d: [u8], history: [u8], mut out: [u8]) -> u64 {
     let l: [Launch; 64] = [Launch { count: 0, from: 0, to: 0 }; 64]
@@ -162,7 +172,7 @@ pub fn arrange(d: [u8], history: [u8], mut out: [u8]) -> u64 {
     for app in 0..count(d) {
         let again = false
         for k in 0..firsts { if first[k].to_u64() == app { again = true } }
-        if again { continue }
+        if again || veinkit.u16_at(d, record(d, app) + 22) != 0 { continue }
         veinkit.put16(mut out, n * 2, app)
         n += 1
     }

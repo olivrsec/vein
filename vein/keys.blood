@@ -37,6 +37,10 @@ pub enum Action {
     Forget
     PasteClipboard
     PastePrimary
+    /// Start the app this many rows down.
+    Pick(u32)
+    /// Something only `vein-modes` does, by rofi's number.
+    Other(u32)
 }
 
 const SHIFT: u16 = 1
@@ -129,8 +133,8 @@ priv fn numbered(id: u8) -> Action {
         14 => .DeleteBack,
         15 => .DeleteToEnd,
         16 => .DeleteToStart,
-        17 | 18 => .Accept,
-        19 | 20 => .RunTyped,
+        17 => .Accept,
+        19 => .RunTyped,
         25 => .Forget,
         26 => .RowLeft,
         27 => .RowRight,
@@ -144,9 +148,28 @@ priv fn numbered(id: u8) -> Action {
         36 => .Last,
         37 => .UseSelected,
         38 => .Cancel,
-        _ => .Nothing,
+        0 => .Nothing,
+        x if x >= 61 && x <= 70 => .Pick(id.to_u32() - 61),
+        _ => .Other(id.to_u32()),
     }
 }
+
+// rofi's numbers for what vein leaves to `vein-modes`.
+const COPY: u32 = 3
+const ACCEPT_ALT: u32 = 18
+const RUN_ALT: u32 = 20
+const NEXT_MODE: u32 = 21
+const COMPLETE: u32 = 22
+const PREVIOUS_MODE: u32 = 23
+const TOGGLE_CASE: u32 = 24
+pub const CUSTOM_1: u32 = 39
+const SCREENSHOT: u32 = 58
+const ELLIPSIZE: u32 = 59
+const TOGGLE_SORT: u32 = 60
+const OLDER_SEARCH: u32 = 71
+const NEWER_SEARCH: u32 = 72
+const NEXT_MATCHER: u32 = 73
+const PREVIOUS_MATCHER: u32 = 74
 
 const SUPER: u16 = 64
 /// Shift and Tab together have a symbol of their own.
@@ -196,15 +219,15 @@ priv fn usual(sym: u32, state: u16, mut dead: u32) -> Action {
     }
     match sym {
         0xff1b => return .Cancel,
-        0xff0d | 0xff8d => return if ctrl { .RunTyped } else { .Accept },
+        0xff0d | 0xff8d => return if ctrl && shift { .Other(RUN_ALT) } else if ctrl { .RunTyped } else if shift { .Other(ACCEPT_ALT) } else { .Accept },
         0xff08 => return if ctrl { .DeleteWordBack } else { .DeleteBack },
         0xffff | 0xff9f => return if shift { .Forget } else { .DeleteForward },
-        0xff52 | 0xff97 => return .Up,
-        0xff54 | 0xff99 => return .Down,
-        0xff09 => return .Next,
-        BACK_TAB => return .Previous,
-        0xff51 | 0xff96 => return if ctrl { .WordLeft } else { .CaretLeft },
-        0xff53 | 0xff98 => return if ctrl { .WordRight } else { .CaretRight },
+        0xff52 | 0xff97 => return if ctrl { .Other(OLDER_SEARCH) } else { .Up },
+        0xff54 | 0xff99 => return if ctrl { .Other(NEWER_SEARCH) } else { .Down },
+        0xff09 => return if ctrl { .Other(NEXT_MODE) } else { .Next },
+        BACK_TAB => return if ctrl { .Other(PREVIOUS_MODE) } else { .Previous },
+        0xff51 | 0xff96 => return if ctrl { .WordLeft } else if shift { .Other(PREVIOUS_MODE) } else { .CaretLeft },
+        0xff53 | 0xff98 => return if ctrl { .WordRight } else if shift { .Other(NEXT_MODE) } else { .CaretRight },
         0xff55 | 0xff9a => return if ctrl { .RowLeft } else { .PageUp },
         0xff56 | 0xff9b => return if ctrl { .RowRight } else { .PageDown },
         0xff50 | 0xff95 => return .First,
@@ -214,13 +237,27 @@ priv fn usual(sym: u32, state: u16, mut dead: u32) -> Action {
     }
     let c = char_of(sym)
     if c == 0 { return .Nothing }
+    if state & SUPER != 0 {
+        return if c >= '1' && c <= '9' { .Pick(c - '1') } else if c == '0' { .Pick(9) } else if c == '=' { .Other(NEXT_MATCHER) } else if c == '-' { .Other(PREVIOUS_MATCHER) } else { .Nothing }
+    }
     if ctrl || alt {
         let key = veinkit.fold(c)
         if ctrl && alt {
             return if key == 'h' { .DeleteWordBack } else if key == 'd' { .DeleteWordForward } else { .Nothing }
         }
         if alt {
-            return if key == 'b' { .WordLeft } else if key == 'f' { .WordRight } else { .Nothing }
+            // Alt with a digit goes to that mode, and with what's above the digit to one of the next ten.
+            let n: u32 = 0
+            for x in "1234567890!@#$%^&*(".chars() {
+                if c == x { return .Other(CUSTOM_1 + n) }
+                n += 1
+            }
+            return match c {
+                'S' => .Other(SCREENSHOT),
+                '.' => .Other(ELLIPSIZE),
+                '`' => .Other(TOGGLE_SORT),
+                _ => if key == 'b' { .WordLeft } else if key == 'f' { .WordRight } else { .Nothing },
+            }
         }
         return match key {
             'g' | '[' => .Cancel,
@@ -237,10 +274,13 @@ priv fn usual(sym: u32, state: u16, mut dead: u32) -> Action {
             'u' => .DeleteToStart,
             'w' => .ClearLine,
             ' ' => .UseSelected,
+            'c' => .Other(COPY),
+            'l' => .Other(COMPLETE),
             'v' => if shift { .PastePrimary } else { .PasteClipboard },
             _ => .Nothing,
         }
     }
+    if c == '`' { return .Other(TOGGLE_CASE) }
     let typed = with_accent(dead, c)
     dead = 0
     .Type(typed)

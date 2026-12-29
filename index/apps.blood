@@ -262,7 +262,7 @@ pub fn which(program: str, path: Vec<str>) -> Option<str> needs { std.sys.Fs } {
     .None
 }
 
-priv fn runnable(file: str) -> bool needs { std.sys.Fs } {
+pub fn runnable(file: str) -> bool needs { std.sys.Fs } {
     let st: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))
     match st {
         .Ok(s) => s.kind is .File && (s.mode & 73) != 0,
@@ -315,7 +315,7 @@ priv fn scan_dir(mut s: Scan, setup: Setup, dir: str, prefix: str, depth: u64) n
 
 /// When `file` was modified. One changed only just now could change again within the same tick of the
 /// clock, so that answers a time that won't match later.
-priv fn modified(file: str) -> u64 needs { std.sys.Fs, std.sys.Clock } {
+pub fn modified(file: str) -> u64 needs { std.sys.Fs, std.sys.Clock } {
     let st: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))
     let .Ok(s) = st else { return 0 }
     let ns = s.modified.ns.to_u64()

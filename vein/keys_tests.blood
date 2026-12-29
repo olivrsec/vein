@@ -15,6 +15,13 @@ test "plain keys type and control keys edit" {
     assert press(0xffe1, 0) == .Nothing
 }
 
+test "what vein leaves to rofi's code" {
+    assert press(0xff09, 4) == .Other(21) && press(0xff53, 1) == .Other(21) && press(0xff51, 1) == .Other(23)
+    assert press('1', 8) == .Other(39) && press('0', 8) == .Other(48) && press('(', 9) == .Other(57)
+    assert press('1', 64) == .Pick(0) && press('0', 64) == .Pick(9) && press('a', 64) == .Nothing
+    assert press(0xff0d, 1) == .Other(18) && press(0xff0d, 5) == .Other(20) && press('`', 0) == .Other(24)
+}
+
 test "accent keys combine with the next letter" {
     let dead: u32 = 0
     assert action(0xfe53, 0, mut dead, []) == .Nothing

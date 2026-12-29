@@ -42,6 +42,8 @@ pub struct Answer {
     h: u64
     accepted: bool
     cancelled: bool
+    /// The number of the mode to switch to, or -1.
+    other: i32
     opaque: bool
     shown: u64
     /// Length of the text, which starts at [[vein.theme.TEXT_AT]] in `tmp`.
@@ -53,7 +55,7 @@ pub const SELECTED_AT: u64 = 55000
 
 priv fn signed(d: [u8], i: u64) -> i64 { veinkit.u32_at(d, i).to_i32().to_i64() }
 
-pub fn Answer.none() -> Answer { Answer { kind: 0, x: 0, y: 0, w: 0, h: 0, accepted: false, cancelled: false, opaque: false, shown: 0, len: 0 } }
+pub fn Answer.none() -> Answer { Answer { kind: 0, x: 0, y: 0, w: 0, h: 0, accepted: false, cancelled: false, other: -1, opaque: false, shown: 0, len: 0 } }
 
 priv fn vein.Session.hear(mut s: vein.Session, mut tmp: [u8]) -> Answer needs { vein.sys.Sys } {
     let none = Answer.none()
@@ -67,7 +69,7 @@ priv fn vein.Session.hear(mut s: vein.Session, mut tmp: [u8]) -> Answer needs { 
     let flags = veinkit.u32_at(d, 20)
     let a = Answer {
         kind: veinkit.u32_at(d, 0), x: signed(d, 4), y: signed(d, 8), w: std.num.max(signed(d, 12), 0).to_u64(), h: std.num.max(signed(d, 16), 0).to_u64(),
-        accepted: flags & 1 != 0, cancelled: flags & 2 != 0, opaque: flags & 4 != 0, shown: veinkit.u32_at(d, 24).to_u64(), len: n.to_u64() - FIXED,
+        accepted: flags & 1 != 0, cancelled: flags & 2 != 0, opaque: flags & 4 != 0, other: if flags & 8 != 0 { veinkit.u32_at(d, 28).to_i32() } else { -1 }, shown: veinkit.u32_at(d, 24).to_u64(), len: n.to_u64() - FIXED,
     }
     if a.w > s.aw.to_u64() || a.h > s.ah.to_u64() { return none }
     if a.kind == 1 {
@@ -102,6 +104,7 @@ pub fn vein.Session.start_painter(mut s: vein.Session, mut tmp: [u8]) -> Answer 
     let words: [u8; 200] = [0; 200]
     let at = veinkit.put(mut words, 0, "vein-theme\0")
     for v in [s.width.to_i64(), s.height.to_i64(), s.width_mm.to_i64(), s.height_mm.to_i64(), s.ax, s.ay, s.aw, s.ah] { at = vein.decimal(mut words, at, std.num.max(v, 0).to_u32()) + 1 }
+    at = veinkit.put(mut words, at, s.mode()) + 1
     let own: [u8; 1100] = [0; 1100]
     vein.beside(words, mut own)
     let list = s.pointers(words[0..at], mut tmp)

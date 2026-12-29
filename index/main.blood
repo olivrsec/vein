@@ -1,10 +1,36 @@
-/// Usage: `vein-index FILE HASH`. Reads the installed apps and writes them to FILE in the form `kit.blood` describes, with
+/// Usage: `vein-index FILE HASH [run]`. Reads the installed apps, or with `run` the commands in `PATH`, and writes them to FILE in the form `kit.blood` describes, with
 /// everything that can be worked out beforehand. HASH, 16 hex digits, is vein's name for the current environment.
 namespace veinindex
 
-priv fn terminal(setup: apps.Setup) -> str needs { std.sys.Fs, std.sys.Env } {
+/// What the user's rofi configuration says that matters here.
+priv struct Config {
+    /// Whether it needs `vein-modes`.
+    beyond: bool = false
+    terminal: str = ""
+    files: Vec<str> = []
+}
+
+/// Asks `vein-theme`, which can read it. Without an answer everything is as rofi has it.
+priv fn configuration(mode: str) -> Config needs { std.sys.Process } {
+    let c = Config {}
+    let own = std.sys.Process.self_path() ?? ""
+    let beside = "${std.path.parent(own) ?? "."}/vein-theme"
+    let cmd = std.sys.command(beside)
+    cmd.args = ["--settings"]
+    let ran: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(cmd)
+    let .Ok(out) = ran else { return c }
+    for line in out.stdout.split("\n") {
+        if line == "$mode no" { c.beyond = true }
+        if line.starts_with("terminal ") { c.terminal = line[9..].clone() }
+        if line.starts_with("file ") { c.files.push(line[5..].clone()) }
+    }
+    c
+}
+
+priv fn terminal(setup: apps.Setup, configured: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    if !configured.is_empty() && configured != "rofi-sensible-terminal" { return configured.clone() }
     let own = std.sys.Env.var("TERMINAL") ?? ""
-    for name in [own, "rofi-sensible-terminal", "i3-sensible-terminal", "x-terminal-emulator", "alacritty", "kitty", "xterm"] {
+    for name in [own, "rofi-sensible-terminal", "i3-sensible-terminal", "x-terminal-emulator", "alacritty", "kitty", "foot", "xterm"] {
         if apps.which(name, setup.path) is .Some(_) { return name.clone() }
     }
     "xterm"
@@ -59,6 +85,13 @@ priv fn bytes(s: str) -> Vec<u8> {
 
 /// One app's record. An absurdly long one is left out by answering nothing.
 pub fn record(a: apps.App, terminal: str) -> Vec<u8> {
+    let more: Vec<str> = [a.exec.clone()]
+    for list in [a.categories.clone(), a.keywords.clone()] { for t in list { more.push(t.clone()) } }
+    entry(a, more, a.command(terminal), false)
+}
+
+/// The record of anything that can be started: `more` is searched as well as its names. `passing` things are listed only while they're in the history.
+pub fn entry(a: apps.App, more: Vec<str>, words: Vec<u8>, passing: bool) -> Vec<u8> {
     let name = lower(a.name)
     let generic = lower(a.generic)
     let search: Vec<u8> = []
@@ -66,13 +99,9 @@ pub fn record(a: apps.App, terminal: str) -> Vec<u8> {
     search.push(0)
     search.push_bytes(generic)
     search.push(0)
-    search.push_bytes(lower(a.exec))
-    search.push(0)
-    for list in [a.categories.clone(), a.keywords.clone()] {
-        for t in list {
-            search.push_bytes(lower(t))
-            search.push(0)
-        }
+    for t in more {
+        search.push_bytes(lower(t))
+        search.push(0)
     }
     let bits: u64 = 0
     let i: u64 = 0
@@ -83,7 +112,7 @@ pub fn record(a: apps.App, terminal: str) -> Vec<u8> {
     }
     let fields: Vec<Vec<u8>> = [
         bytes(a.name), bytes(a.generic), search, gains(a.name), bytes(a.id),
-        a.command(terminal), bytes("${a.dir}\0"), bytes("${a.file}\0"),
+        words.clone(), bytes("${a.dir}\0"), bytes("${a.file}\0"),
     ]
     let out = std.bytes.Bytes.new()
     for f in fields {
@@ -93,7 +122,7 @@ pub fn record(a: apps.App, terminal: str) -> Vec<u8> {
     out.push_u16_le(fields[veinkit.GAINS].len().to_u16())
     out.push_u16_le(name.len().to_u16())
     out.push_u16_le(generic.len().to_u16())
-    out.push_u16_le(0)
+    out.push_u16_le(if passing { 1 } else { 0 })
     out.push_u64_le(bits)
     out.push_u64_le(a.modified_ns)
     for f in fields { out.push_bytes(f) }
@@ -101,7 +130,7 @@ pub fn record(a: apps.App, terminal: str) -> Vec<u8> {
 }
 
 /// The whole index.
-pub fn pack(list: Vec<apps.App>, folders: Vec<(str, u64)>, terminal: str, hash: u64, serial: u64) -> std.bytes.Bytes {
+pub fn pack(records: Vec<Vec<u8>>, folders: Vec<(str, u64)>, beyond: bool, hash: u64, serial: u64) -> std.bytes.Bytes {
     let stamps = std.bytes.Bytes.new()
     for f in folders {
         stamps.push_u64_le(f.1)
@@ -110,11 +139,6 @@ pub fn pack(list: Vec<apps.App>, folders: Vec<(str, u64)>, terminal: str, hash: 
         stamps.push_byte(0)
     }
     let table = veinkit.HEAD + stamps.len()
-    let records: Vec<Vec<u8>> = []
-    for a in list {
-        let r = record(a, terminal)
-        if !r.is_empty() && records.len() < 65535 { records.push(move r) }
-    }
     let at = table + records.len() * 4
     let offsets = std.bytes.Bytes.new()
     for r in records {
@@ -130,6 +154,8 @@ pub fn pack(list: Vec<apps.App>, folders: Vec<(str, u64)>, terminal: str, hash: 
     out.push_u32_le(stamps.len().to_u32())
     out.push_u32_le(records.len().to_u32())
     out.push_u32_le(table.to_u32())
+    out.push_u32_le(if beyond { 1 } else { 0 })
+    out.push_u32_le(0)
     out.push_bytes(stamps.view_of())
     out.push_bytes(offsets.view_of())
     for r in records { out.push_bytes(r) }
@@ -142,15 +168,28 @@ pub fn main() -> u8 {
         let hash: u64 = 0
         for c in (std.sys.Env.arg(1) ?? "").chars() { hash = (hash << 4) | (if c >= 'a' { c - 'a' + 10 } else { c - '0' }).to_u64() & 15 }
         if file.is_empty() {
-            std.sys.Stdio.eprintln("usage: vein-index FILE HASH")
+            std.sys.Stdio.eprintln("usage: vein-index FILE HASH [run]")
             return 2
         }
         let serial = apps.now_ns()
         let setup = apps.Setup.from_env()
-        let (list, folders) = apps.load(setup)
+        let mode = if (std.sys.Env.arg(2) ?? "") == "run" { "run" } else { "drun" }
+        let config = configuration(mode)
+        let records: Vec<Vec<u8>> = []
+        let folders: Vec<(str, u64)> = []
+        if mode == "run" { commands.load(setup.path, mut records, mut folders) } else {
+            let (list, found) = apps.load(setup)
+            let term = terminal(setup, config.terminal)
+            for a in list {
+                let r = record(a, term)
+                if !r.is_empty() { records.push(move r) }
+            }
+            folders = move found
+        }
+        for f in config.files { folders.push((f.clone(), apps.modified(f))) }
         let done: Result<(), std.sys.IoError> = try {
             std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".")?
-            std.sys.Fs.write_atomic(file, pack(list, folders, terminal(setup), hash, serial).view_of())?
+            std.sys.Fs.write_atomic(file, pack(records, folders, config.beyond, hash, serial).view_of())?
         }
         if done is .Err(_) { 1 } else { 0 }
     }

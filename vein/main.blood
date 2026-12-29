@@ -1,11 +1,12 @@
-/// vein: `rofi -show drun`, rebuilt in Blood. Draws its own window over the X11 socket.
+/// vein: rofi's app and command launchers, rebuilt in Blood. Draws its own window over the X11 socket.
+/// Whatever else it's asked to do, it turns into `vein-modes` for, which is made from rofi's own code.
 ///
 /// It logs in and sends the picture its last run saved, straight from the file, then checks that the picture is still right.
 /// Until a key is pressed it has loaded nothing else. It never uses the heap: buffers are parts of one mapping,
 /// which only takes up memory where it's touched. Slow, rare work is left to `vein-index`, and themes too elaborate for vein to `vein-theme`.
 namespace vein
 
-const VERSION: str = "vein 0.4.0\nAn app launcher that looks and behaves like `rofi -show drun`.\n"
+const VERSION: str = "vein 0.5.0\nA launcher that looks and behaves like rofi. It takes the same options; without any it does `-show drun`.\n"
 /// How long the caret stays shown or hidden.
 const BLINK_MS: u64 = 1200
 /// The server says when another program, such as i3, lets go of the keyboard. In case it doesn't, ask this often, and
@@ -45,6 +46,8 @@ const LETTERS: i32 = 5
 const THEME: i32 = 7
 /// The saved picture upset the server: delete it and start over.
 const DAMAGED: i32 = 6
+/// Leave this to `vein-modes`.
+const MODES: i32 = 8
 
 /// Whether `a..b` of `d` starts with `name=`; answers where the value is.
 priv fn value(d: [u8], a: u64, b: u64, name: [u8]) -> Option<Span> {
@@ -64,6 +67,7 @@ priv fn Session.read_env(mut s: Session, d: [u8], first: u64) -> Span {
         let b = std.bytes.find_byte(d, a, d.len(), 0)
         let c = if b > a { d[a] } else { 0 }
         if c == 'D' { display = value(d, a, b, "DISPLAY") ?? display }
+        if c == 'W' && value(d, a, b, "WAYLAND_DISPLAY") is .Some(v) { s.wayland = v.to > v.from }
         if c == 'H' || c == 'X' || c == 'P' || c == 'L' || c == 'T' {
             if value(d, a, b, "HOME") is .Some(v) { s.home = v }
             if value(d, a, b, "PATH") is .Some(v) { s.path = v }
@@ -94,19 +98,27 @@ priv fn Session.set_base(mut s: Session, args: [u8], fallback: bool) -> bool {
 pub fn path_in(s: Session, name: [u8], mut out: [u8]) -> u64 {
     let end = veinkit.put(mut out, 0, s.base[0..s.base_len])
     out[end] = '/'
+    // What's kept for commands has a folder of its own.
+    if s.kind == 1 && name[0] == 'v' {
+        end = veinkit.put(mut out, end + 1, "vein/run/")
+        return veinkit.put(mut out, end, name[5..]) - 1
+    }
     veinkit.put(mut out, end + 1, name) - 1
 }
+
+/// rofi's name for what's listed.
+pub fn Session.mode(s: Session) -> str { if s.kind == 1 { "run" } else { "drun" } }
 
 /// The history is rofi's, so it stays in the cache folder even when vein's own files can't.
 priv fn history_path(s: Session, args: [u8], mut out: [u8]) {
     let t = s
-    if t.set_base(args, false) { let _ = path_in(t, "rofi3.druncache\0", mut out) }
+    if t.set_base(args, false) { let _ = path_in(t, if s.kind == 1 { "rofi-4.runcache\0" } else { "rofi3.druncache\0" }, mut out) }
 }
 
 pub fn new_session() -> Session {
     let none = Span { from: 0, to: 0 }
     Session {
-        fd: -1, patience: 0, saved: -1, argb: false, argb_visual: 0, width_mm: 0, height_mm: 0, look: look.Look.none(), simple: false, painter: -1, painter_pid: 0, memory: -1,
+        fd: -1, kind: 0, wayland: false, patience: 0, saved: -1, argb: false, argb_visual: 0, width_mm: 0, height_mm: 0, look: look.Look.none(), simple: false, painter: -1, painter_pid: 0, memory: -1,
         seen: theme.Answer.none(), selected_len: 0, learned: false, checked: false, until: 0, head_ok: false, quiet: false, canvas_at: 0, canvas_len: 0, themes_len: 0, bound_at: 0, bound_len: 0, wx: 0, wy: 0, wide: 0, tmp_at: 0, out_at: 0, env: 0, home: none, cache_home: none, runtime: none, path: none, auth: none, env_hash: 0, base: [0; 512], base_len: 0,
         id_base: 0, root: 0, window: 0, gc: 0, width: 0, height: 0, min_key: 0, max_key: 0, seq: 0, queued: 0, in_from: 0, in_to: 0, in_base: 0,
         grab_seq: 0, keymap_seq: 0, keys_at: 0, keys_len: 0, keys_per: 0, holding: false, tries: 0, unproven: false, shown: false,
@@ -349,6 +361,7 @@ priv fn Session.reindex(mut s: Session, mut tmp: [u8]) -> bool needs { sys.Sys }
     let at = veinkit.put(mut words, 0, "vein-index\0")
     at = path_in(s, "vein/apps\0", mut words[at..]) + at + 1
     at = hex(mut words, at, s.env_hash) + 1
+    at = veinkit.put(mut words, at, s.mode()) + 1
     if s.help(words[0..at], mut tmp) { return true }
     sys.complain("can't run vein-index, which reads the installed apps")
     false
@@ -392,14 +405,23 @@ pub fn body(args: [u8], mut state: [u8], mut input: [u8], mut out: [u8], mut tmp
         s.tmp_at = tmp_at
         s.out_at = out_at
         let first = std.bytes.find_byte(args, 0, args.len(), 0) + 1
-        s.quiet = first < first_env && args[first..std.num.min(first + 10, args.len())].eq("--prepare\0")
-        if first < first_env && !s.quiet {
-            let _ = sys.Sys.write(1, VERSION)
-            return if veinkit.same(args[first..std.num.min(first + 2, args.len())], "--") { 0 } else { 2 }
+        let asked = args[first..std.num.max(first_env, first)]
+        s.quiet = asked.len() >= 10 && asked[0..10].eq("--prepare\0")
+        let known = asked.len() == 0 || s.quiet || veinkit.same(asked, "-show\0drun\0")
+        if veinkit.same(asked, "-show\0run\0") || veinkit.same(asked, "--prepare\0run\0") {
+            s.kind = 1
+            known = true
         }
+        if veinkit.same(asked, "--version\0") || veinkit.same(asked, "-version\0") || veinkit.same(asked, "-v\0") {
+            let _ = sys.Sys.write(1, VERSION)
+            return 0
+        }
+        // A link called dmenu acts like one.
+        let named_dmenu = first >= 6 && args[first - 6..first].eq("dmenu\0")
         // Never so. It only keeps the compiler from dropping the start of the program, which nothing in Blood calls.
         if env == 0 { return start.begin(0, 0, 0) }
         let display = s.read_env(args, first_env)
+        if !known || named_dmenu || s.wayland { return s.pass_on(asked, args[0..first], mut tmp) }
         let shows = args[display.from..display.to]
         let .Some((a, b)) = x11.display_number(shows) else {
             sys.complain("DISPLAY doesn't name a local X server")
@@ -437,6 +459,7 @@ pub fn body(args: [u8], mut state: [u8], mut input: [u8], mut out: [u8], mut tmp
                 if need > have { have += sys.read_all(fd, mut state[have..need]) }
             }
         } else { let _ = s.set_base(args, false) }
+        if have >= screen.HEAD && screen.left_to_others(s, state[0..have]) { return if s.quiet { 0 } else { s.pass_on(asked, args[0..first], mut tmp) } }
         if !s.logged_in(mut input) {
             sys.complain("the X server refused the login, or isn't in 24-bit colour")
             return 1
@@ -457,8 +480,30 @@ pub fn body(args: [u8], mut state: [u8], mut input: [u8], mut out: [u8], mut tmp
         s.saved = if right { fd } else { -1 }
         // Whatever has to be made again goes to the cache folder, if that works by now.
         if !right { let _ = s.set_base(args, false) }
-        s.live(args, mut state, mut input, mut out, mut tmp, mut rank, right)
+        let code = s.live(args, mut state, mut input, mut out, mut tmp, mut rank, right)
+        if code != MODES { return code }
+        if s.quiet { 0 } else { s.pass_on(asked, args[0..first], mut tmp) }
     }
+}
+
+/// Turns into `vein-modes`, with the words this program was started with. Only comes back if that failed.
+priv fn Session.pass_on(s: Session, asked: [u8], name: [u8], mut tmp: [u8]) -> i32 needs { sys.Sys } {
+    let own: [u8; 1100] = [0; 1100]
+    beside("vein-modes\0", mut own)
+    if asked.len() == 0 || s.quiet {
+        let list = s.pointers("vein\0-show\0drun\0", mut tmp)
+        let _ = sys.Sys.exec(own, list, s.env)
+        let _ = sys.Sys.exec_found("vein-modes\0", list, s.env)
+    } else {
+        // The system put the words' addresses, and one 0, right before the environment's.
+        let words = s.env - 16
+        for c in asked { if c == 0 { words -= 8 } }
+        let _ = name
+        let _ = sys.Sys.exec_at(own, words, s.env)
+        let _ = sys.Sys.exec_found_at("vein-modes\0", words, s.env)
+    }
+    sys.complain("can't run vein-modes, which does this")
+    1
 }
 
 /// Deletes the saved picture and runs vein again in this one's place.
@@ -550,9 +595,11 @@ priv fn Session.live(mut s: Session, args: [u8], mut state: [u8], mut input: [u8
         if todo == REINDEX {
             let ok = s.reindex(mut tmp)
             // New apps can bring new icons, so what `vein-theme` remembers of those is out of date too.
-            let icons: [u8; 600] = [0; 600]
-            let _ = path_in(s, "vein/icons\0", mut icons)
-            let _ = sys.Sys.unlink(icons)
+            if s.kind == 0 {
+                let icons: [u8; 600] = [0; 600]
+                let _ = path_in(s, "vein/icons\0", mut icons)
+                let _ = sys.Sys.unlink(icons)
+            }
             index = s.map("vein/apps\0")
             // Nothing there although it ran: the cache folder can't be written, so use the session's own.
             if (!ok || index.len == 0) && !made && s.set_base(args, true) {
@@ -586,6 +633,7 @@ priv fn Session.live(mut s: Session, args: [u8], mut state: [u8], mut input: [u8
         bake = false
         if todo == LOAD && mode != 0 { todo = REINDEX }
         if todo == DAMAGED { return s.start_over(mut tmp) }
+        if todo == MODES { return MODES }
         if todo == QUIT { return 0 }
         if todo == FAILED || todo == 0 { return 1 }
     }

@@ -196,6 +196,11 @@ priv fn Session.refresh(mut s: Session, args: [u8], mut state: [u8], mut input: 
     if s.unproven && !s.prove(out, mut input) { return DAMAGED }
     if !list.usable(index) { return if made { FAILED } else { REINDEX } }
     if !made && (list.hash(index) != s.env_hash || list.serial(index) / 1_000_000_000 + 86400 < sys.now() || !list.unchanged(list.stamps(index))) { return REINDEX }
+    if list.beyond(index) {
+        screen.save_left(s, mut state, index)
+        return MODES
+    }
+    if s.kind == 1 && !made && s.strange(args, mut tmp, index) { return REINDEX }
     if !s.learned {
         // The theme is known already when nothing about it has changed since the picture was saved.
         if !s.head_ok || !s.recall(mut state) || (s.simple && !glyphs.usable(letters)) || !s.simple { return THEME }
@@ -317,6 +322,14 @@ priv fn Session.recall(mut s: Session, mut state: [u8]) -> bool needs { sys.Sys 
     true
 }
 
+/// Whether a command was run that the index doesn't list.
+priv fn Session.strange(s: Session, args: [u8], mut tmp: [u8], index: [u8]) -> bool needs { sys.Sys } {
+    let path: [u8; 600] = [0; 600]
+    history_path(s, args, mut path)
+    let size = sys.read_file(path, mut tmp[HISTORY..HISTORY + 16384])
+    list.stranger(index, tmp[HISTORY..HISTORY + size])
+}
+
 /// Reads the history into `tmp` and works out the display order. Answers when the history was modified and its length.
 priv fn Session.arrange(mut s: Session, args: [u8], mut state: [u8], mut tmp: [u8], index: [u8]) -> (u64, u64) needs { sys.Sys } {
     let path: [u8; 600] = [0; 600]
@@ -388,13 +401,14 @@ priv fn Session.press(mut s: Session, a: keys.Action, args: [u8], mut state: [u8
     match a {
         .Nothing | .PasteClipboard | .PastePrimary => return if had_message { .Redraw } else { .Stay },
         .Cancel => return .Leave(QUIT),
-        .Accept => return if app == x11.NONE { .Stay } else { s.launch(app, args, mut state, mut out, mut tmp, mut rank, index, letters, true) },
-        .RunTyped => {
-            let words: [u8; 1100] = [0; 1100]
-            let .Some(size) = veinkit.split(s.field.view_of(), mut words) else { return .Stay }
-            if size == 0 { return .Stay }
-            return s.run(words[0..size], "", args, mut tmp)
+        .Accept => return if app == x11.NONE { s.run_typed(args, mut tmp) } else { s.launch(app, args, mut state, mut out, mut tmp, mut rank, index, letters, true) },
+        .RunTyped => return s.run_typed(args, mut tmp),
+        .Pick(i) => {
+            if i.to_u64() >= n { return .Stay }
+            s.selected = i.to_u64()
+            return s.press(.Accept, args, mut state, mut out, mut tmp, mut rank, index, letters)
         }
+        .Other(id) => return s.hand_over(id, app, state, mut tmp),
         .Up | .Previous => s.selected = if s.selected == 0 { last } else { s.selected - 1 },
         .Down | .Next => s.selected = if s.selected >= last { 0 } else { s.selected + 1 },
         .PageUp => s.selected = if s.selected < page { 0 } else { s.selected - page },
@@ -451,13 +465,15 @@ priv fn Session.press_theme(mut s: Session, a: keys.Action, had_message: bool, a
     match a {
         .Nothing | .PasteClipboard | .PastePrimary => if !had_message { return .Stay },
         .Cancel => return .Leave(QUIT),
-        .Accept => return if app == x11.NONE { .Stay } else { s.launch(app, args, mut state, mut out, mut tmp, mut rank, index, letters, true) },
-        .RunTyped => {
-            let words: [u8; 1100] = [0; 1100]
-            let .Some(size) = veinkit.split(s.field.view_of(), mut words) else { return .Stay }
-            if size == 0 { return .Stay }
-            return s.run(words[0..size], "", args, mut tmp)
+        .Accept => return if app == x11.NONE { s.run_typed(args, mut tmp) } else { s.launch(app, args, mut state, mut out, mut tmp, mut rank, index, letters, true) },
+        .RunTyped => return s.run_typed(args, mut tmp),
+        .Pick(i) => {
+            if i.to_u64() >= s.seen.shown { return .Stay }
+            s.seen = s.ask(mut tmp, theme.ACTION, theme.FIRST, 0, 0, "")
+            for _ in 0..i { s.seen = s.ask(mut tmp, theme.ACTION, theme.NEXT, 0, 0, "") }
+            return s.press_theme(.Accept, false, args, mut state, mut out, mut tmp, mut rank, index, letters)
         }
+        .Other(id) => return s.hand_over(id, app, state, mut tmp),
         .Forget => if app != x11.NONE { s.forget(app, args, mut state, mut tmp, mut rank, index) },
         .UseSelected => if app != x11.NONE {
             s.field.clear()
@@ -521,13 +537,8 @@ priv fn Session.launch(mut s: Session, app: u64, args: [u8], mut state: [u8], mu
 
     let path: [u8; 600] = [0; 600]
     history_path(s, args, mut path)
-    let size = sys.read_file(path, mut tmp[HISTORY..HISTORY + 16384])
     let to = HISTORY + 16384
-    let old: [u8; 4096] = [0; 4096]
-    let have = std.num.min(size, 4096)
-    let _ = veinkit.put(mut old, 0, tmp[HISTORY..HISTORY + have])
-    let n = list.write_history(old[0..have], id, false, mut tmp[to..to + 16384])
-    if !sys.save(path, tmp[to..to + n], "", "", "") { sys.complain("could not save the launch history") }
+    let n = s.count_launch(id, args, mut tmp)
     // If the order is the same, the saved picture still is too: just note that this history was seen.
     let copy = s
     let new = list.arrange(index, tmp[to..to + n], mut state[STATE / 4 * 3..STATE])
@@ -559,20 +570,76 @@ priv fn Session.launch(mut s: Session, app: u64, args: [u8], mut state: [u8], mu
 priv fn Session.prepare_later(s: Session) needs { sys.Sys } {
     if sys.Sys.fork() == 0 {
         let _ = sys.Sys.setsid()
-        let tmp: [u64; 3] = [0; 3]
-        let words = "vein\0--prepare\0"
+        let tmp: [u64; 4] = [0; 4]
+        let words = "vein\0--prepare\0run\0"
         let _ = sys.Sys.copy_words(s.tmp_at + 64000, words, words.len())
         tmp[0] = s.tmp_at + 64000
         tmp[1] = s.tmp_at + 64005
+        if s.kind == 1 { tmp[2] = s.tmp_at + 64015 }
         let _ = sys.Sys.exec("/proc/self/exe\0", tmp, s.env)
         sys.Sys.quit(1)
     }
 }
 
-/// Starts a typed command.
-priv fn Session.run(mut s: Session, words: [u8], folder: [u8], args: [u8], mut tmp: [u8]) -> Next needs { sys.Sys } {
+/// Starts what was typed as a command. Nothing typed closes the window, as in rofi.
+priv fn Session.run_typed(mut s: Session, args: [u8], mut tmp: [u8]) -> Next needs { sys.Sys } {
+    let words: [u8; 1100] = [0; 1100]
+    let .Some(size) = veinkit.split(s.field.view_of(), mut words) else { return .Stay }
+    if size == 0 { return .Leave(QUIT) }
     let full: [u8; 1100] = [0; 1100]
-    if s.which(words, args, mut full) { s.start(words, full, folder, mut tmp) }
+    if s.which(words[0..size], args, mut full) {
+        if s.kind == 1 {
+            // It joins the list, right after the next opening's picture is made.
+            let id: [u8; 1100] = [0; 1100]
+            let end = veinkit.put(mut id, 0, s.field.view_of())
+            id[end] = 0x1f
+            end = veinkit.put(mut id, end + 1, s.field.view_of())
+            s.count_launch(id[0..end], args, mut tmp)
+            s.prepare_later()
+        }
+        s.start(words[0..size], full, "", mut tmp)
+    }
+    .Redraw
+}
+
+/// Writes down a launch in the history. Answers how long that is now; it's in `tmp` after [[HISTORY]]'s room.
+priv fn Session.count_launch(s: Session, id: [u8], args: [u8], mut tmp: [u8]) -> u64 needs { sys.Sys } {
+    let path: [u8; 600] = [0; 600]
+    history_path(s, args, mut path)
+    let size = sys.read_file(path, mut tmp[HISTORY..HISTORY + 16384])
+    let to = HISTORY + 16384
+    let old: [u8; 4096] = [0; 4096]
+    let have = std.num.min(size, 4096)
+    let _ = veinkit.put(mut old, 0, tmp[HISTORY..HISTORY + have])
+    let n = list.write_history(old[0..have], id, false, mut tmp[to..to + 16384])
+    if !sys.save(path, tmp[to..to + n], "", "", "") { sys.complain("could not save the launch history") }
+    n
+}
+
+/// Lets `vein-modes` take over with the same search and the same row selected, and do what vein doesn't: `id` is rofi's number for it.
+/// Only comes back if that failed.
+priv fn Session.hand_over(mut s: Session, id: u32, app: u64, state: [u8], mut tmp: [u8]) -> Next needs { sys.Sys } {
+    let words: [u8; 1400] = [0; 1400]
+    let at = veinkit.put(mut words, 0, "vein-modes\0-show\0")
+    at = veinkit.put(mut words, at, s.mode()) + 1
+    if s.field.len != 0 {
+        at = veinkit.put(mut words, at, "-filter\0")
+        at = veinkit.put(mut words, at, s.field.view_of()) + 1
+    }
+    for i in 0..s.order_len {
+        if app != x11.NONE && veinkit.u16_at(state, s.order_at + i * 2) == app {
+            at = veinkit.put(mut words, at, "-selected-row\0")
+            at = decimal(mut words, at, i.to_u32()) + 1
+        }
+    }
+    at = veinkit.put(mut words, at, "-vein-action\0")
+    at = decimal(mut words, at, id) + 1
+    let own: [u8; 1100] = [0; 1100]
+    beside(words, mut own)
+    let list = s.pointers(words[0..at], mut tmp)
+    let _ = sys.Sys.exec(own, list, s.env)
+    let _ = sys.Sys.exec_found(words, list, s.env)
+    s.say("Can't start ", "vein-modes")
     .Redraw
 }
 
@@ -661,6 +728,10 @@ priv fn Session.click(mut s: Session, e: [u8], args: [u8], mut state: [u8], mut 
         }
         s.seen = s.ask(mut tmp, theme.CLICK, if double { 1 } else { 0 }, px, py, "")
         if s.seen.cancelled { return .Leave(QUIT) }
+        if s.seen.other >= 0 {
+            let app = list.find_id(index, tmp[theme.SELECTED_AT..theme.SELECTED_AT + s.selected_len]) ?? x11.NONE
+            return s.hand_over(keys.CUSTOM_1 + s.seen.other.to_u32(), app, state, mut tmp)
+        }
         return if s.seen.accepted { s.press(.Accept, args, mut state, mut out, mut tmp, mut rank, index, letters) } else { .Redraw }
     }
     let .Some(row) = s.look.row_at(px, py) else { return .Stay }

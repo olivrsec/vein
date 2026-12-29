@@ -15,4 +15,4 @@ clang --target=x86_64-unknown-linux-musl -static -nostdlib -s \
   "$BLOOD_MUSL_SYSROOT/lib/crt1.o" "$lib" "$BLOOD_MUSL_SYSROOT/lib/libc.a" -o bin/vein
 blood build veinindex.main --opt s --target x86_64-unknown-linux-musl -o bin/vein-index
 # The parts made from rofi's source. They need more: see theme/build.sh. HELPERS=0 leaves them out.
-[ "${HELPERS:-1}" = 0 ] || ./theme/build.sh
+if [ "${HELPERS:-1}" != 0 ]; then ./theme/build.sh; ./modes/build.sh; fi

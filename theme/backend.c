@@ -4,7 +4,8 @@
 // the screen, and instead of a keyboard it has requests from vein. Everything about how a theme looks is therefore done by
 // rofi's unmodified source, in vendor/rofi.
 //
-// Usage: vein-theme WIDTH HEIGHT WIDTH_MM HEIGHT_MM X Y W H — the screen, then the monitor to use.
+// Usage: vein-theme WIDTH HEIGHT WIDTH_MM HEIGHT_MM X Y W H MODE — the screen, then the monitor to use, then drun or run.
+//        vein-theme --settings — prints what vein-index needs to know of the configuration.
 // Descriptor 3 is a SOCK_SEQPACKET socket and 4 a shared file for the picture, 4 bytes a pixel, premultiplied alpha, rows W wide.
 #define _GNU_SOURCE
 #include "config.h"
@@ -23,13 +24,13 @@
 #include <unistd.h>
 #include <fcntl.h>
 
-int FcInit(void);
+void vein_fonts(void);
 int rofi_main(int argc, char **argv);
 extern GList *parsed_config_files;
 
 enum { TEXT = 1, ACTION, CLICK, CARET, FILES, SAY, LOOK, LETTERS, KEYS };
 struct request { guint32 kind; gint32 a, x, y; char text[4096]; };
-/* flags: 1 the user accepted the selection, 2 cancelled, 4 every pixel is opaque */
+/* flags: 1 the user accepted the selection, 2 cancelled, 4 every pixel is opaque, 8 switch to another mode, which is then in `selected` */
 struct answer { guint32 kind; gint32 x, y, w, h; guint32 flags, shown, selected; char id[4096]; };
 
 static workarea mon;
@@ -157,7 +158,6 @@ static void stub_destroy(G_GNUC_UNUSED Mode *m) {}
 static int stub_match(G_GNUC_UNUSED const Mode *m, G_GNUC_UNUSED rofi_int_matcher **t, G_GNUC_UNUSED unsigned int i) { return FALSE; }
 static char *stub_text(G_GNUC_UNUSED const Mode *m, G_GNUC_UNUSED unsigned int l, G_GNUC_UNUSED int *s, G_GNUC_UNUSED GList **a, gboolean g) { return g ? g_strdup("") : NULL; }
 #define STUB(sym, n) Mode sym = {.name = n, .cfg_name_key = "display-" n, ._init = stub_init, ._get_num_entries = stub_count, ._result = stub_result, ._destroy = stub_destroy, ._token_match = stub_match, ._get_display_value = stub_text, .type = MODE_TYPE_SWITCHER}
-STUB(run_mode, "run");
 STUB(ssh_mode, "ssh");
 STUB(wayland_window_mode, "window");
 
@@ -181,7 +181,9 @@ static void paint(RofiViewState *s) {
 }
 
 static const char *entry_id(RofiViewState *s, unsigned at) {
-  if (s->sw != &drun_mode || !s->list_view || at >= s->filtered_lines) return "";
+  if (!s->list_view || at >= s->filtered_lines) return "";
+  if (s->sw == &run_mode) return vein_run_id(mode_get_private_data(s->sw), s->line_map[at]);
+  if (s->sw != &drun_mode) return "";
   return vein_drun_id(mode_get_private_data(s->sw), s->line_map[at]);
 }
 
@@ -195,7 +197,8 @@ static size_t answer(RofiViewState *s, struct answer *a) {
   a->flags = 4;
   for (int y = 0; y < a->h && a->flags; y++) for (int x = 0; x < a->w; x++) if (pixels[y * mon.w + x] >> 24 != 255) { a->flags = 0; break; }
   if (s->quit) {
-    a->flags |= s->retv & MENU_OK || s->retv & MENU_CUSTOM_INPUT ? 1 : 2;
+    if (s->retv & (MENU_QUICK_SWITCH | MENU_CUSTOM_COMMAND)) { a->flags |= 8; a->selected = s->retv & MENU_LOWER_MASK; }
+    else a->flags |= s->retv & MENU_OK || s->retv & MENU_CUSTOM_INPUT ? 1 : 2;
     s->quit = FALSE;
   }
   g_strlcpy(a->id, entry_id(s, a->selected), sizeof a->id);
@@ -241,6 +244,7 @@ static void click(RofiViewState *s, const struct request *r) {
   static const struct { BindingsScope where; guint once, twice; } at[] = {
       {SCOPE_MOUSE_LISTVIEW_ELEMENT, SELECT_HOVERED_ENTRY, ACCEPT_HOVERED_ENTRY},
       {SCOPE_MOUSE_EDITBOX, MOUSE_CLICK_DOWN, MOUSE_DCLICK_DOWN},
+      {SCOPE_MOUSE_MODE_SWITCHER, MOUSE_CLICK_DOWN, MOUSE_CLICK_DOWN},
       {SCOPE_MOUSE_SCROLLBAR, MOUSE_CLICK_UP, MOUSE_CLICK_UP}};
   for (unsigned i = 0; i < G_N_ELEMENTS(at); i++) {
     guint what = r->a ? at[i].twice : at[i].once;
@@ -299,8 +303,37 @@ void vein_loop(G_GNUC_UNUSED GMainLoop *l) {
   }
 }
 
+/** rofi allows one copy of itself at a time by locking a file. That's vein's business, not ours. */
+int vein_no_lock(G_GNUC_UNUSED const char *file, G_GNUC_UNUSED gboolean replace) { return 0; }
+
+static gboolean same(const char *a, const char *b) { return !g_strcmp0(a ? a : "", b); }
+/** Whether the configuration asks for something about apps and commands that only vein-modes does. */
+static gboolean beyond_vein(void) {
+  ThemeWidget *t = rofi_config_find_widget("timeout", NULL, TRUE);
+  Property *p = t ? rofi_theme_find_property(t, P_INTEGER, "delay", TRUE) : NULL;
+  return (p && p->type == P_INTEGER && p->value.i > 0) || vein_mouse_changed() || config.hover_select || !config.click_to_exit || config.auto_select || !same(config.monitor, "-5") ||
+         !same(config.filter, "") || config.cache_dir || config.disable_history || config.max_history_size != 25 || !same(config.ignored_prefixes, "") || !same(config.run_command, "{cmd}") ||
+         config.on_selection_changed || config.on_mode_changed || config.on_entry_accepted || config.on_menu_canceled || config.on_menu_error;
+}
+/** Takes the place of -dump-config. A line each. */
+void vein_settings(G_GNUC_UNUSED FILE *out, G_GNUC_UNUSED gboolean changes) {
+  gboolean beyond = beyond_vein();
+  printf("drun %s\n", beyond || config.drun_show_actions || !same(config.drun_url_launcher, "xdg-open") || !same(config.run_shell_command, "{terminal} -e {cmd}") ? "no" : "yes");
+  printf("run %s\n", beyond || !same(config.run_list_command, "") ? "no" : "yes");
+  printf("terminal %s\n", config.terminal_emulator ? config.terminal_emulator : "");
+  char *own = g_build_filename(g_get_user_config_dir(), "rofi", "config.rasi", NULL);
+  printf("file %s\n", own);
+  for (GList *i = parsed_config_files; i; i = i->next) if (strcmp(i->data, own) && g_path_is_absolute(i->data)) printf("file %s\n", (char *)i->data);
+  fflush(stdout);
+  _exit(0);
+}
+
 int main(int argc, char **argv) {
-  if (argc < 9) { fputs("vein-theme is started by vein.\n", stderr); return 2; }
+  if (argc == 2 && !strcmp(argv[1], "--settings")) {
+    char *args[] = {"rofi", "-dump-config", "-no-plugins", NULL};
+    return rofi_main(3, args);
+  }
+  if (argc < 10) { fputs("vein-theme is started by vein.\n", stderr); return 2; }
   int v[9];
   for (int i = 1; i < 9; i++) v[i] = atoi(argv[i]);
   screen_h = v[2];
@@ -308,9 +341,7 @@ int main(int argc, char **argv) {
   mon = (workarea){.x = v[5], .y = v[6], .w = v[7], .h = v[8], .mw = v[3], .mh = v[4]};
   pixels = mmap(NULL, (size_t)mon.w * mon.h * 4, PROT_READ | PROT_WRITE, MAP_SHARED, 4, 0);
   if (pixels == MAP_FAILED) return 1;
-  FcInit();
-  // rofi allows one copy of itself at a time by locking a file; ours is of no use to anyone else.
-  char *pid = g_strdup_printf("%s/vein-theme.%d", g_get_user_runtime_dir(), getpid());
-  char *args[] = {"rofi", "-show", "drun", "-no-plugins", "-pid", pid, NULL};
-  return rofi_main(6, args);
+  vein_fonts();
+  char *args[] = {"rofi", "-show", argv[9], "-no-plugins", NULL};
+  return rofi_main(4, args);
 }

@@ -41,15 +41,16 @@ static gint32 backing(widget *w, gint32 behind) { gint32 c = colour(w, "backgrou
 static gboolean describe(RofiViewState *s, struct look *l) {
 #define NEED(x) if (!(x)) { if (g_getenv("VEIN_WHY")) fprintf(stderr, "vein-theme: not simple: %s\n", #x); return FALSE; }
   widget *w = WIDGET(s->main_window);
-  NEED(s->sw == &drun_mode && s->text && s->list_view && !fake && !fullscreen);
+  NEED((s->sw == &drun_mode || s->sw == &run_mode) && s->text && s->list_view && !fake && !fullscreen);
   // How vein searches and what it lists.
   NEED(config.sort && config.sorting_method_enum == SORT_FZF && config.matching_method == MM_FUZZY && !config.case_sensitive && !config.case_smart && config.tokenize);
   NEED(!config.show_icons && !config.normalize_match && config.cycle && !config.auto_select && config.scroll_method == 0);
-  NEED(!g_strcmp0(config.drun_match_fields, "name,generic,exec,categories,keywords") && !config.drun_categories && !config.drun_exclude_categories && !config.drun_show_actions);
-  char *f = g_strdup(config.drun_display_format);
-  l->generic = !strcmp(f, "{name} [<span weight='light' size='small'><i>({generic})</i></span>]") ? 1 : !strcmp(f, "{name}") ? 0 : -1;
-  g_free(f);
-  NEED(l->generic >= 0);
+  if (s->sw == &drun_mode) {
+    NEED(!g_strcmp0(config.drun_match_fields, "name,generic,exec,categories,keywords") && !config.drun_categories && !config.drun_exclude_categories);
+    const char *f = config.drun_display_format;
+    l->generic = !strcmp(f, "{name} [<span weight='light' size='small'><i>({generic})</i></span>]") ? 1 : !strcmp(f, "{name}") ? 0 : -1;
+    NEED(l->generic >= 0);
+  }
   // The window, in the middle of the monitor.
   int spot = rofi_theme_get_position(w, "location", config.location == 0 ? WL_CENTER : -1);
   NEED(spot == WL_CENTER && rofi_theme_get_position(w, "anchor", spot) == WL_CENTER);

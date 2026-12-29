@@ -12,7 +12,7 @@ unsigned vein_bindings(guint8 *out, unsigned most) {
   unsigned n = 0;
   for (gsize i = 0; i < G_N_ELEMENTS(rofi_bindings); i++) {
     ActionBindingEntry *b = &rofi_bindings[i];
-    if (b->scope != SCOPE_GLOBAL || b->id > CANCEL) continue;
+    if (b->scope != SCOPE_GLOBAL) continue;
     if (g_strcmp0(b->binding, shipped[i])) changed = TRUE;
     char **keys = g_strsplit(b->binding, ",", -1);
     for (int k = 0; keys[k] && n < most; k++) {
@@ -40,4 +40,9 @@ unsigned vein_bindings(guint8 *out, unsigned most) {
     g_strfreev(keys);
   }
   return changed ? n : 0;
+}
+
+gboolean vein_mouse_changed(void) {
+  for (gsize i = 0; i < G_N_ELEMENTS(rofi_bindings); i++) if (rofi_bindings[i].scope != SCOPE_GLOBAL && g_strcmp0(rofi_bindings[i].binding, shipped[i])) return TRUE;
+  return FALSE;
 }
