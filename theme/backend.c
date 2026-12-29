@@ -25,6 +25,7 @@
 #include <fcntl.h>
 
 void vein_fonts(void);
+gboolean vein_wanted(void);
 int rofi_main(int argc, char **argv);
 extern GList *parsed_config_files;
 
@@ -352,6 +353,7 @@ void vein_settings(G_GNUC_UNUSED FILE *out, G_GNUC_UNUSED gboolean changes) {
   gboolean beyond = beyond_vein() || copies_screen();
   printf("drun %s\n", beyond || own_folders() || config.drun_show_actions || !same(config.drun_url_launcher, "xdg-open") || !same(config.run_shell_command, "{terminal} -e {cmd}") ? "no" : "yes");
   printf("run %s\n", beyond || !same(config.run_list_command, "") ? "no" : "yes");
+  printf("extras %s\n", vein_wanted() ? "yes" : "no");
   printf("terminal %s\n", config.terminal_emulator ? config.terminal_emulator : "");
   char *own = g_build_filename(g_get_user_config_dir(), "rofi", "config.rasi", NULL);
   printf("file %s\n", own);

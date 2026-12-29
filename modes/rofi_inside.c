@@ -13,11 +13,17 @@ static gboolean vein_mode_init(Mode *m);
 static RofiViewState *vein_view_create(Mode *m, const char *input, MenuFlags flags, void (*done)(RofiViewState *));
 static void vein_switch(RofiViewState *s, Mode *m);
 static void vein_end(int pid_file);
+static void vein_more(void);
+#include "modes/script.h"
+#include "extra.h"
+// The last thing rofi does to find its modes.
+#define script_mode_gather_user_scripts() (script_mode_gather_user_scripts(), vein_more())
 #define mode_init vein_mode_init
 #define rofi_view_create vein_view_create
 #define rofi_view_switch_mode vein_switch
 #define remove_pid_file vein_end
 #include "source/rofi.c"
+#undef script_mode_gather_user_scripts
 #undef mode_init
 #undef rofi_view_create
 #undef rofi_view_switch_mode
@@ -25,6 +31,9 @@ static void vein_end(int pid_file);
 
 void vein_keep_icons(void);
 void vein_first_action(void);
+void vein_catch_up(void);
+
+static void vein_more(void) { for (int i = 0; vein_modes[i]; i++) rofi_collectmodes_add(vein_modes[i]); }
 
 /* A mode in a window of its own could no longer see what had the focus before, and other people's modes may count on rofi's order. */
 static gboolean can_wait(const Mode *m) {
@@ -46,15 +55,17 @@ static RofiViewState *vein_view_create(Mode *m, const char *input, MenuFlags fla
   if (!ready(m)) return NULL;
   RofiViewState *s = rofi_view_create(m, input, flags, done);
   vein_first_action();
+  vein_catch_up();
   return s;
 }
-static void vein_switch(RofiViewState *s, Mode *m) { if (ready(m)) rofi_view_switch_mode(s, m); }
+static void vein_switch(RofiViewState *s, Mode *m) { vein_settle(); if (ready(m)) rofi_view_switch_mode(s, m); }
 
 static void vein_end(int pid_file) {
   remove_pid_file(pid_file);
   for (unsigned int i = 0; i < num_modes; i++) if (!can_wait(modes[i])) mode_destroy(modes[i]);
   vein_keep_icons();
   display_cleanup();
+  vein_leave_copy();
   fflush(NULL);
   _exit(return_code);
 }

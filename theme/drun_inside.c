@@ -43,7 +43,7 @@ static guint64 surroundings(void) {
 static guint64 list_made(void) {
   char *path = g_build_filename(g_get_user_cache_dir(), "vein", "apps", NULL), *d = NULL;
   gsize n = 0;
-  gboolean fine = g_file_get_contents(path, &d, &n, NULL) && n > 48 && !memcmp(d, "VAP4", 4) && u32(d + 4) == n && u64(d + 8) == surroundings();
+  gboolean fine = g_file_get_contents(path, &d, &n, NULL) && n > 48 && !memcmp(d, "VAP5", 4) && u32(d + 4) == n && u64(d + 8) == surroundings();
   g_free(path);
   guint64 when = fine ? u64(d + 16) : 0, now = (guint64)time(NULL);
   fine = fine && when / 1000000000 + 86400 > now;

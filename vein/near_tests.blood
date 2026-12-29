@@ -1,0 +1,27 @@
+namespace vein.near
+
+test "typing slips" {
+    assert near("fierfox", "firefox") == 1
+    assert near("frefox", "firefox web browser") == 1
+    assert near("chorme", "google chrome") == 1
+    assert near("Spotfiy", "spotify") == 1
+    assert near("visualstdio", "visual studio code") == 1
+    assert near("thundrebrd", "thunderbird") == 2
+}
+test "the start of a word is enough" {
+    assert near("fierf", "firefox") == 1
+    assert near("telgr", "telegram desktop") == 1
+}
+test "nothing alike" {
+    assert near("zzzz", "firefox") == FAR
+    assert near("chorne", "chrome") == FAR
+    assert near("abcd", "") == FAR
+    assert near("windows", "firefox") == FAR
+}
+test "what's worth guessing about" {
+    assert guessable("fire")
+    assert !guessable("fir")
+    assert !guessable("fire fox")
+    assert !guessable("probe -x")
+    assert !guessable("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+}

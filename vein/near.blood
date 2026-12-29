@@ -1,0 +1,73 @@
+/// Finds what was probably meant when no app matches. theme/view_inside.c has the same rules, for the lists drawn there.
+namespace vein.near
+
+const LONGEST: u64 = 32
+pub const FAR: u64 = 99
+
+/// Whether `text` is one plain word long enough to guess about.
+pub fn guessable(text: [u8]) -> bool {
+    if text.len() < 4 || text.len() > LONGEST - 2 { return false }
+    for c in text { if !plain(c) { return false } }
+    true
+}
+priv fn plain(c: u8) -> bool { (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+priv fn low(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+/// How many slips are between `t` and the start of `w`: a letter wrong, missing, too many, or two swapped.
+priv fn slips(t: [u8], w: [u8]) -> u64 {
+    let m = t.len()
+    let n = std.num.min(w.len(), m + 2)
+    // The last two rows of the table, and the one being filled.
+    let old: [u64; 33] = [0; 33]
+    let up: [u64; 33] = [0; 33]
+    let row: [u64; 33] = [0; 33]
+    for j in 0..n + 1 { up[j] = j }
+    for i in 1..m + 1 {
+        let a = low(t[i - 1])
+        row[0] = i
+        for j in 1..n + 1 {
+            let b = low(w[j - 1])
+            let c = std.num.min(std.num.min(up[j], row[j - 1]) + 1, up[j - 1] + (if a == b { 0 } else { 1 }))
+            if i > 1 && j > 1 && a == low(w[j - 2]) && low(t[i - 2]) == b { c = std.num.min(c, old[j - 2] + 1) }
+            row[j] = c
+        }
+        old = up
+        up = row
+    }
+    let best = FAR
+    for j in 0..n + 1 { best = std.num.min(best, up[j]) }
+    best
+}
+
+/// The slips between `t` and the closest word of `name`, or all of it without spaces. [[FAR]] when that's too many to mean it.
+pub fn near(t: [u8], name: [u8]) -> u64 {
+    let most: u64 = if t.len() < 7 { 1 } else { 2 }
+    let best = FAR
+    let joined: [u8; 32] = [0; 32]
+    let n: u64 = 0
+    let at: u64 = 0
+    while at <= name.len() {
+        let w: [u8; 32] = [0; 32]
+        let k: u64 = 0
+        while at < name.len() && (plain(name[at]) || name[at] >= 128) {
+            if k < LONGEST {
+                w[k] = name[at]
+                k += 1
+            }
+            if n < LONGEST {
+                joined[n] = name[at]
+                n += 1
+            }
+            at += 1
+        }
+        best = std.num.min(best, sure(t, w[0..k]))
+        at += 1
+    }
+    best = std.num.min(best, sure(t, joined[0..n]))
+    if best <= most { best } else { FAR }
+}
+/// Two slips and another first letter is too much of a guess.
+priv fn sure(t: [u8], w: [u8]) -> u64 {
+    let s = slips(t, w)
+    if s < 2 || (w.len() != 0 && low(w[0]) == low(t[0])) { s } else { FAR }
+}

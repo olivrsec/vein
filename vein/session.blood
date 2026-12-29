@@ -140,6 +140,9 @@ pub struct Session {
     order_len: u64
     field: vein.field.Field
     message: [u8; 160]
+    /// Keys that have arrived but aren't dealt with yet, for `vein-modes`: key and modifiers.
+    early: [u8; 64]
+    early_len: u64
     message_len: u64
     found: u64
     selected: u64

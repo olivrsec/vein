@@ -1,7 +1,7 @@
 /// vein-index: reads the installed apps for `vein`, which runs it when something about them has changed.
 Package {
     name: "veinindex"
-    version: "0.6.1"
+    version: "0.7.0"
     entry: "veinindex.main"
     deps: [Dep { name: "veinkit" }]
     caps: [.Fs, .Env, .Stdio, .Clock, .Process]

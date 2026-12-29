@@ -27,7 +27,7 @@ test "worths follow rofi" {
 }
 
 test "an index adds up" {
-    let d = pack([record(app("A", "", []), "t"), record(app("B", "", []), "t")], [("/a", 5), ("/b", 0)], false, 9, 10)
+    let d = pack([record(app("A", "", []), "t"), record(app("B", "", []), "t")], [("/a", 5), ("/b", 0)], 0, 9, 10)
     let v = d.view_of()
     assert v.len() == veinkit.u32_at(v, 4).to_u64() && veinkit.u64_at(v, 8) == 9 && veinkit.u32_at(v, 32) == 2
     let second = veinkit.u32_at(v, veinkit.u32_at(v, 36).to_u64() + 4).to_u64()

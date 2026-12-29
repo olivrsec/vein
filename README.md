@@ -19,6 +19,7 @@ vein reads your rofi config, uses your rofi themes and takes the same options. C
 - **Apps and commands** (`drun` and `run`) open in under a millisecond.
 - **Everything else in rofi works too**: window switcher, `dmenu`, `ssh`, file browser, combi, scripts and plugins. These open about twice as fast as in rofi.
 - **Any `.rasi` theme** looks the way it does in rofi.
+- **A few extras rofi doesn't have**: a calculator, emoji, web search, and a search that forgives typos.
 - **Nothing stays running.** There's no background service, and when you start an app, vein turns into it.
 
 ## Install
@@ -67,6 +68,30 @@ The options are the ones in [rofi's manual](https://davatorium.github.io/rofi/cu
 
 > [!TIP]
 > Old scripts that call `dmenu` can use vein as well: `ln -s ~/.local/bin/vein ~/.local/bin/dmenu`
+
+### Extras
+
+These work right in the list of apps or commands:
+
+| Type | Get |
+|---|---|
+| `=15% of 80` | The answer. <kbd>Enter</kbd> copies it. Also does `5 km in miles`, `100 f in c`, `sqrt(2)` and `255 in hex`. |
+| `:heart` | Emoji by name. <kbd>Enter</kbd> copies the one you pick, and the ones you use most come first. |
+| `?cats` | A web search. If you type an address, such as `?github.com`, it opens that. |
+| `fierfox` | Firefox. If no app matches, vein lists the ones with the closest names. |
+
+You can also open the first three by themselves, with `vein -show calc`, `emoji` or `web`. They can be changed in `config.rasi`, and rofi ignores this part:
+
+```css
+configuration {
+    vein {
+        search: "https://www.google.com/search?q=%s";
+        extras: false; /* no extras at all, exactly like rofi */
+    }
+}
+```
+
+Emoji need a font that has them, such as Noto Color Emoji. On Wayland, copying needs `wl-copy` from wl-clipboard. On X11, a copied text lives in the program it came from, so a tiny process stays behind until you copy something else.
 
 ## vein or rofi?
 
@@ -157,10 +182,12 @@ BLOOD_MUSL_SYSROOT=/usr/lib/musl ./build.sh
 
 `BLOOD_MUSL_SYSROOT` is the folder with musl's `include` and `lib` in it.
 
-`blood test` runs the unit tests. The scripts in `tools` try the whole program on a hidden display, which `tools/display.sh` starts:
+`blood test` runs the unit tests. The scripts in `tools` try the whole program. They press keys and start apps, so `tools/box.sh` shuts them in with a hidden display, away from your screen, network and files. That needs Xvfb and bubblewrap.
 
 - `modes.py` plays the same 49 scenes in rofi and vein, then compares the pictures, output and started programs.
 - `compare.py` does that for themes.
+- `extras.py` tries the calculator, emoji, web search and typos, and types very fast to check that no key gets lost.
+- `calc_test.sh` tests the calculator by itself.
 - `search_test.sh` compares vein's search with rofi's on random text.
 - `stress.py` and `damage.py` try to break vein with damaged files, missing folders and random keys.
 

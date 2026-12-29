@@ -9,7 +9,7 @@ const MAX_HISTORY: u64 = 25
 const MAX_READ: u64 = 64
 
 pub fn usable(d: [u8]) -> bool {
-    if d.len() < veinkit.HEAD || !d[0..4].eq(veinkit.MAGIC) || veinkit.u32_at(d, 4).to_u64() != d.len() { return false }
+    if d.len() < veinkit.HEAD || !d[0..4].eq(veinkit.MAGIC) || veinkit.u32_at(d, 4).to_u64() != d.len() || veinkit.u32_at(d, 44) != veinkit.sum(d, d[veinkit.HEAD..]) { return false }
     veinkit.u32_at(d, 36).to_u64() + count(d) * 4 <= d.len() && count(d) <= MOST
 }
 
@@ -145,7 +145,9 @@ pub fn in_history(text: [u8], id: [u8]) -> bool {
 }
 
 /// Whether the configuration needs `vein-modes`.
-pub fn beyond(d: [u8]) -> bool { veinkit.u32_at(d, 40) != 0 }
+pub fn beyond(d: [u8]) -> bool { veinkit.u32_at(d, 40) & 1 != 0 }
+/// Whether to do nothing that rofi doesn't.
+pub fn plain(d: [u8]) -> bool { veinkit.u32_at(d, 40) & 2 != 0 }
 
 /// Whether the history has something the index doesn't.
 pub fn stranger(d: [u8], history: [u8]) -> bool {
@@ -198,6 +200,22 @@ pub fn filter(d: [u8], order: [u8], q: vein.fuzzy.Query, mut rank: [u64]) -> u64
     if q.count == 0 { return n }
     sort(mut rank[0..n])
     for i in 0..n { rank[i] = veinkit.u16_at(order, (rank[i] & 0xffff) * 2) }
+    n
+}
+
+/// Fills `rank` with the apps whose names are closest to `text`, in the order they're listed, and answers how many.
+pub fn guess(d: [u8], order: [u8], text: [u8], mut rank: [u64]) -> u64 {
+    let n: u64 = 0
+    let best = vein.near.FAR
+    for i in 0..order.len() / 2 {
+        let app = veinkit.u16_at(order, i * 2)
+        let far = vein.near.near(text, lower_name(d, app))
+        if far == vein.near.FAR || far > best { continue }
+        if far < best { n = 0 }
+        best = far
+        rank[n] = app
+        n += 1
+    }
     n
 }
 

@@ -66,6 +66,7 @@ pub fn work(mut s: Session, args: [u8], mut state: [u8], mut input: [u8], mut ou
                     if !ready && a != .Nothing { return LOAD }
                     s.dead = dead
                     if a == .PasteClipboard || a == .PastePrimary { s.ask_paste(a == .PastePrimary, mut out, mut input, veinkit.u32_at(input, at + 4)) }
+                    s.note_keys(input)
                     next = s.press(a, args, mut state, mut out, mut tmp, mut rank, index, letters)
                 } else if kind == x11.BUTTON_PRESS {
                     if !ready { return LOAD }
@@ -82,7 +83,7 @@ pub fn work(mut s: Session, args: [u8], mut state: [u8], mut input: [u8], mut ou
                 } else if kind == x11.SELECTION_NOTIFY {
                     if ready && veinkit.u32_at(input, at + 20) != 0 && s.paste(mut out, mut input) {
                         s.message_len = 0
-                        if s.simple { s.refilter(state, mut rank, index) } else { s.send_text(mut tmp) }
+                        if s.simple { s.refilter(args, state, mut rank, index) } else { s.send_text(mut tmp) }
                         next = .Redraw
                     }
                 } else if kind == x11.MAPPING_NOTIFY && input[at + 4] == 1 && s.keys_at != 0 {
@@ -90,6 +91,8 @@ pub fn work(mut s: Session, args: [u8], mut state: [u8], mut input: [u8], mut ou
                     let r = s.reply(out, mut input, seq)
                     if r != x11.NONE && s.packet(input, r) == s.keys_len + 32 { for i in 0..s.keys_len { input[s.keys_at + i] = input[r + 32 + i] } }
                 }
+                // vein's own extras, each called for by a sign. See modes/extra.c.
+                if next == .Redraw && s.field.len != 0 && (s.field.text[0] == '=' || s.field.text[0] == ':' || s.field.text[0] == '?') && !list.plain(index) { next = s.hand_over(0, x11.NONE, state, mut tmp) }
                 if next is .Leave(code) { return if code == QUIT { s.leave(args, mut state, mut out, mut tmp, mut rank, index, letters) } else { code } }
                 if next == .Redraw { redraw = true }
                 // Waiting for answers above can have moved the queue, but this packet is still its first.
@@ -166,6 +169,25 @@ priv fn Session.blink(mut s: Session, state: [u8], mut out: [u8]) {
     let _ = x11.adopt(mut out[0..s.queued], s.root, s.window, s.gc, 0, 0)
     // Not a look any line has, so the next real drawing notices the caret is off.
     s.lines[1].hash = s.lines[1].hash ^ 1
+}
+
+/// Notes which keys come after this one.
+priv fn Session.note_keys(mut s: Session, input: [u8]) {
+    s.early_len = 0
+    let at = s.in_from + s.packet(input, s.in_from)
+    while at < s.in_to && s.early_len + 4 <= 64 {
+        let size = s.packet(input, at)
+        if size == 0 { return }
+        if input[at] & 127 == x11.KEY_PRESS {
+            for b in [input[at + 1], input[at + 28]] {
+                for d in [b >> 4, b & 15] {
+                    s.early[s.early_len] = if d < 10 { '0' + d } else { 'a' + d - 10 }
+                    s.early_len += 1
+                }
+            }
+        }
+        at += size
+    }
 }
 
 /// Notes where the server's keyboard table is and keeps that part of the queue from being reused.
@@ -246,7 +268,7 @@ priv fn Session.refresh(mut s: Session, args: [u8], mut state: [u8], mut input: 
         if s.missing_len != 0 && s.letters_work && s.simple { return LETTERS }
         s.queued = 0
         s.fill = screen.NO_FILL
-        s.refilter(state, mut rank, index)
+        s.refilter(args, state, mut rank, index)
         if s.simple {
             s.wide = s.look.width.to_u64()
             let (x, y) = screen.corner(s, screen.tall_now(s))
@@ -296,7 +318,7 @@ priv fn Session.refresh(mut s: Session, args: [u8], mut state: [u8], mut input: 
     t.holding = s.holding
     s = t
     if s.missing_len != 0 && s.letters_work && s.simple { return LETTERS }
-    s.refilter(state, mut rank, index)
+    s.refilter(args, state, mut rank, index)
     if s.field.len != 0 || s.selected != 0 { if !s.redraw(mut out, mut tmp, rank, index, letters, mut canvas) { return FAILED } }
     0
 }
@@ -348,8 +370,16 @@ priv fn Session.search(mut s: Session, state: [u8], mut rank: [u64], index: [u8]
 }
 
 /// Searches again, keeping the highlighted position while it still exists. When nothing is found it's kept too, for the next search, as in rofi.
-priv fn Session.refilter(mut s: Session, state: [u8], mut rank: [u64], index: [u8]) {
+priv fn Session.refilter(mut s: Session, args: [u8], state: [u8], mut rank: [u64], index: [u8]) needs { sys.Sys } {
     s.search(state, mut rank, index)
+    let text = s.field
+    // Nothing at all: perhaps a slip of the finger. Unless it's a program, which Enter should run then.
+    if s.found == 0 && s.kind == 0 && near.guessable(text.view_of()) && !list.plain(index) {
+        let words: [u8; 64] = [0; 64]
+        let end = veinkit.put(mut words, 0, text.view_of())
+        let full: [u8; 1100] = [0; 1100]
+        if !s.is_there(words[0..end + 1], args, mut full) { s.found = list.guess(index, state[s.order_at..s.order_at + s.order_len * 2], text.view_of(), mut rank) }
+    }
     if s.found != 0 { s.selected = std.num.min(s.selected, s.found - 1) }
 }
 
@@ -419,7 +449,7 @@ priv fn Session.press(mut s: Session, a: keys.Action, args: [u8], mut state: [u8
         .UseSelected => if app != x11.NONE {
             s.field.clear()
             s.field.insert(list.part(index, app, veinkit.NAME))
-            s.refilter(state, mut rank, index)
+            s.refilter(args, state, mut rank, index)
         },
         .RowLeft => if s.selected >= page { s.selected -= page },
         // At the end of the text, the arrows turn pages instead.
@@ -433,7 +463,7 @@ priv fn Session.press(mut s: Session, a: keys.Action, args: [u8], mut state: [u8
         _ => {
             let old = s.field
             s.field.edit(a)
-            if !veinkit.same(old.view_of(), s.field.view_of()) { s.refilter(state, mut rank, index) }
+            if !veinkit.same(old.view_of(), s.field.view_of()) { s.refilter(args, state, mut rank, index) }
         }
     }
     .Redraw
@@ -515,7 +545,7 @@ priv fn Session.forget(mut s: Session, app: u64, args: [u8], mut state: [u8], mu
         }
     }
     s.order_len = to
-    s.refilter(state, mut rank, index)
+    s.refilter(args, state, mut rank, index)
 }
 
 /// Starts an app from the index and counts the launch.
@@ -561,7 +591,7 @@ priv fn Session.launch(mut s: Session, app: u64, args: [u8], mut state: [u8], mu
         } else { s.prepare_later() }
     }
     s.start(words, full, list.part(index, app, veinkit.FOLDER), mut tmp)
-    s.refilter(state, mut rank, index)
+    s.refilter(args, state, mut rank, index)
     .Redraw
 }
 
@@ -617,6 +647,7 @@ priv fn Session.count_launch(s: Session, id: [u8], args: [u8], mut tmp: [u8]) ->
 }
 
 /// Lets `vein-modes` take over with the same search and the same row selected, and do what vein doesn't: `id` is rofi's number for it.
+/// The connection goes along, so that the window and the hold on the keyboard last until the other's are there: see modes/display_inside.c.
 /// Only comes back if that failed.
 priv fn Session.hand_over(mut s: Session, id: u32, app: u64, state: [u8], mut tmp: [u8]) -> Next needs { sys.Sys } {
     let words: [u8; 1400] = [0; 1400]
@@ -634,11 +665,19 @@ priv fn Session.hand_over(mut s: Session, id: u32, app: u64, state: [u8], mut tm
     }
     at = veinkit.put(mut words, at, "-vein-action\0")
     at = decimal(mut words, at, id) + 1
+    at = veinkit.put(mut words, at, "-vein-from\0")
+    at = decimal(mut words, at, s.fd.to_u32()) + 1
+    if s.early_len != 0 {
+        at = veinkit.put(mut words, at, "-vein-keys\0")
+        at = veinkit.put(mut words, at, s.early[0..s.early_len]) + 1
+    }
+    let _ = sys.Sys.control(s.fd, 2, 0)
     let own: [u8; 1100] = [0; 1100]
     beside(words, mut own)
     let list = s.pointers(words[0..at], mut tmp)
     let _ = sys.Sys.exec(own, list, s.env)
     let _ = sys.Sys.exec_found(words, list, s.env)
+    let _ = sys.Sys.control(s.fd, 2, 1)
     s.say("Can't start ", "vein-modes")
     .Redraw
 }
@@ -658,6 +697,13 @@ priv fn Session.start(mut s: Session, words: [u8], full: [u8], folder: [u8], mut
 
 /// Finds the program named by the first of `words`, or leaves a message saying it isn't there.
 priv fn Session.which(mut s: Session, words: [u8], args: [u8], mut full: [u8]) -> bool needs { sys.Sys } {
+    if s.is_there(words, args, mut full) { return true }
+    s.say("Can't find the program ", words[0..std.bytes.find_byte(words, 0, words.len(), 0)])
+    false
+}
+
+/// Writes the path of the program named by the first of `words` to `full`, or answers false.
+priv fn Session.is_there(s: Session, words: [u8], args: [u8], mut full: [u8]) -> bool needs { sys.Sys } {
     let end = std.bytes.find_byte(words, 0, words.len(), 0)
     let name = words[0..end]
     if end != 0 && end < 512 {
@@ -679,7 +725,6 @@ priv fn Session.which(mut s: Session, words: [u8], args: [u8], mut full: [u8]) -
             }
         }
     }
-    s.say("Can't find the program ", name)
     false
 }
 

@@ -2,8 +2,8 @@
 ///
 /// The index, which `vein-index` writes and `vein` maps, all little-endian:
 ///
-///     0  "VAP4"  4 u32 file size  8 u64 session hash  16 u64 serial  24 u32 stamps at  28 u32 stamps' size
-///     32 u32 apps  36 u32 offsets at  40 u32 1 when the configuration needs vein-modes  44 u32 0
+///     0  "VAP5"  4 u32 file size  8 u64 session hash  16 u64 serial  24 u32 stamps at  28 u32 stamps' size
+///     32 u32 apps  36 u32 offsets at  40 u32 1 when the configuration needs vein-modes, plus 2 to do only what rofi does  44 u32 its sum
 ///     per folder scanned: u64 modified_ns (0: missing)  u16 path length with its NUL  path  NUL
 ///     per app, by name: u32 offset of its record
 ///
@@ -11,7 +11,7 @@
 /// lowercase generic name, u16 1 when only the history lists it, u64 letter set, u64 file's modified_ns; the fields follow back to back.
 namespace veinkit
 
-pub const MAGIC: str = "VAP4"
+pub const MAGIC: str = "VAP5"
 pub const HEAD: u64 = 48
 pub const RECORD: u64 = 40
 pub const FIELDS: u64 = 8
@@ -69,6 +69,17 @@ pub fn mix(h: u64, d: [u8]) -> u64 {
 pub fn mix64(h: u64, v: u64) -> u64 {
     let x = (h ^ v) * 0x9E3779B97F4A7C15
     x ^ (x >> 29)
+}
+/// Stands for an index's contents: its first 44 bytes, and what follows the header.
+pub fn sum(head: [u8], rest: [u8]) -> u32 {
+    let x = mix(SEED, head[0..44])
+    let at: u64 = 0
+    while at + 8 <= rest.len() {
+        x = mix64(x, u64_at(rest, at))
+        at += 8
+    }
+    x = mix(x, rest[at..])
+    ((x ^ (x >> 32)) & 0xffffffff).to_u32()
 }
 pub const SEED: u64 = 14695981039346656037
 

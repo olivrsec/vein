@@ -6,6 +6,8 @@ namespace veinindex
 priv struct Config {
     /// Whether it needs `vein-modes`.
     beyond: bool = false
+    /// Whether to leave out what rofi doesn't have.
+    plain: bool = false
     terminal: str = ""
     files: Vec<str> = []
 }
@@ -21,6 +23,7 @@ priv fn configuration(mode: str) -> Config needs { std.sys.Process } {
     let .Ok(out) = ran else { return c }
     for line in out.stdout.split("\n") {
         if line == "$mode no" { c.beyond = true }
+        if line == "extras no" { c.plain = true }
         if line.starts_with("terminal ") { c.terminal = line[9..].clone() }
         if line.starts_with("file ") { c.files.push(line[5..].clone()) }
     }
@@ -130,7 +133,7 @@ pub fn entry(a: apps.App, more: Vec<str>, words: Vec<u8>, passing: bool) -> Vec<
 }
 
 /// The whole index.
-pub fn pack(records: Vec<Vec<u8>>, folders: Vec<(str, u64)>, beyond: bool, hash: u64, serial: u64) -> std.bytes.Bytes {
+pub fn pack(records: Vec<Vec<u8>>, folders: Vec<(str, u64)>, flags: u32, hash: u64, serial: u64) -> std.bytes.Bytes {
     let stamps = std.bytes.Bytes.new()
     for f in folders {
         stamps.push_u64_le(f.1)
@@ -154,11 +157,13 @@ pub fn pack(records: Vec<Vec<u8>>, folders: Vec<(str, u64)>, beyond: bool, hash:
     out.push_u32_le(stamps.len().to_u32())
     out.push_u32_le(records.len().to_u32())
     out.push_u32_le(table.to_u32())
-    out.push_u32_le(if beyond { 1 } else { 0 })
-    out.push_u32_le(0)
-    out.push_bytes(stamps.view_of())
-    out.push_bytes(offsets.view_of())
-    for r in records { out.push_bytes(r) }
+    out.push_u32_le(flags)
+    let rest = std.bytes.Bytes.with_capacity(at)
+    rest.push_bytes(stamps.view_of())
+    rest.push_bytes(offsets.view_of())
+    for r in records { rest.push_bytes(r) }
+    out.push_u32_le(veinkit.sum(out.view_of(), rest.view_of()))
+    out.push_bytes(rest.view_of())
     out
 }
 
@@ -189,7 +194,7 @@ pub fn main() -> u8 {
         for f in config.files { folders.push((f.clone(), apps.modified(f))) }
         let done: Result<(), std.sys.IoError> = try {
             std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".")?
-            std.sys.Fs.write_atomic(file, pack(records, folders, config.beyond, hash, serial).view_of())?
+            std.sys.Fs.write_atomic(file, pack(records, folders, (if config.beyond { 1 } else { 0 }) + (if config.plain { 2 } else { 0 }), hash, serial).view_of())?
         }
         if done is .Err(_) { 1 } else { 0 }
     }
