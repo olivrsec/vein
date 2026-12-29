@@ -1,0 +1,162 @@
+/// The operating system calls vein makes, and nothing else: no heap, no Blood runtime services.
+namespace vein.sys
+
+@repr(C)
+@derive(Copy)
+pub struct Word { v: u64 }
+
+pub extern service Sys {
+    fn quit(code: i32) = "_exit";
+    fn map(hint: u64, n: u64, prot: i32, flags: i32, fd: i32, off: u64) -> u64 = "mmap";
+    fn advise(at: u64, n: u64, what: i32) -> i32 = "madvise";
+    fn openat(dir: i32, @ptr path: [u8], flags: i32, ...mode: u32) -> i32 = "openat";
+    fn close(fd: i32) -> i32 = "close";
+    fn read(fd: i32, mut buf: [u8]) -> i64 = "read";
+    fn recv(fd: i32, mut buf: [u8], flags: i32) -> i64 = "recv";
+    fn set_option(fd: i32, level: i32, name: i32, @ptr value: [u8], n: u32) -> i32 = "setsockopt";
+    fn write(fd: i32, buf: [u8]) -> i64 = "write";
+    fn writev(fd: i32, @ptr pieces: [u64], n: i32) -> i64 = "writev";
+    fn pwrite(fd: i32, buf: [u8], at: i64) -> i64 = "pwrite";
+    fn sendfile(to: i32, from: i32, mut at: i64, n: u64) -> i64 = "sendfile";
+    fn rename(@ptr from: [u8], @ptr to: [u8]) -> i32 = "rename";
+    fn unlink(@ptr path: [u8]) -> i32 = "unlink";
+    fn statx(dir: i32, @ptr path: [u8], flags: i32, mask: u32, @ptr mut out: [u8]) -> i32 = "statx";
+    fn socket(family: i32, kind: i32, proto: i32) -> i32 = "socket";
+    fn connect(fd: i32, @ptr addr: [u8], n: u32) -> i32 = "connect";
+    fn bind(fd: i32, @ptr addr: [u8], n: u32) -> i32 = "bind";
+    fn send(fd: i32, buf: [u8], flags: i32) -> i64 = "send";
+    fn pair(family: i32, kind: i32, proto: i32, @ptr mut fds: [i32]) -> i32 = "socketpair";
+    fn memory_file(@ptr name: [u8], flags: u32) -> i32 = "memfd_create";
+    fn resize(fd: i32, n: i64) -> i32 = "ftruncate";
+    fn control(fd: i32, what: i32, ...a: i32) -> i32 = "fcntl";
+    fn copy_fd(from: i32, to: i32) -> i32 = "dup2";
+    fn exec_found(@ptr name: [u8], @ptr words: [u64], env: u64) -> i32 = "execvpe";
+    fn hostname(mut out: [u8]) -> i32 = "gethostname";
+    fn isatty(fd: i32) -> i32 = "isatty";
+    fn fork() -> i32 = "fork";
+    fn setsid() -> i32 = "setsid";
+    fn chdir(@ptr path: [u8]) -> i32 = "chdir";
+    fn exec(@ptr path: [u8], @ptr words: [u64], env: u64) -> i32 = "execve";
+    fn spawn(mut pid: i32, @ptr path: [u8], actions: u64, attrs: u64, @ptr words: [u64], env: u64) -> i32 = "posix_spawnp";
+    fn wait(pid: i32, mut status: i32, flags: i32) -> i32 = "waitpid";
+    fn readlink(@ptr path: [u8], mut out: [u8]) -> i64 = "readlink";
+    fn call(number: i64, ...a: u64) -> i64 = "syscall";
+    fn set_thread(at: u64) -> i32 = "__set_thread_area";
+    fn text_len(at: u64) -> u64 = "strlen";
+    /// vein's own second and third halves, entered through C so plain addresses become checked slices.
+    fn body(args: u64, args_len: u64, state: u64, state_len: u64, input: u64, input_len: u64, out: u64, out_len: u64,
+        tmp: u64, tmp_len: u64, tmp_at: u64, out_at: u64, rank: u64, rank_len: u64, first_env: u64, env: u64) -> i32 = "vein_body";
+    fn work(mut s: vein.Session, args: [u8], mut state: [u8], mut input: [u8], mut out: [u8], mut tmp: [u8], mut rank: [u64],
+        index: u64, index_len: u64, letters: u64, letters_len: u64, canvas: u64, canvas_len: u64, mode: u64) -> i32 = "vein_work";
+    fn letters(mut s: vein.Session, old: u64, old_len: u64, mut tmp: [u8]) -> i32 = "vein_letters";
+    fn copy_word(mut out: u64, from: u64, n: u64) -> u64 = "memcpy";
+    fn put_word(to: u64, word: Word, n: u64) -> u64 = "memcpy";
+    fn copy_words(to: u64, @ptr words: [u8], n: u64) -> u64 = "memcpy";
+    fn copy(to: u64, from: u64, n: u64) -> u64 = "memcpy";
+}
+
+/// The 8 bytes at address `at`.
+pub fn word_at(at: u64) -> u64 needs { Sys } {
+    let v: u64 = 0
+    let _ = Sys.copy_word(mut v, at, 8)
+    v
+}
+
+/// Sets the 8 bytes at address `at`.
+pub fn set_word(at: u64, v: u64) needs { Sys } { let _ = Sys.put_word(at, Word { v }, 8) }
+pub fn copy_to(to: u64, from: u64, n: u64) needs { Sys } { let _ = Sys.copy(to, from, n) }
+
+/// Opens `path`, which ends in NUL. Through `openat`, because musl's `open` makes a second call.
+pub fn open(path: [u8], flags: i32) -> i32 needs { Sys } { Sys.openat(-100, path, flags | 0x80000, 0x1a4) }
+const NOW: i64 = 201
+
+/// Reads from the start of `path`, up to all of `buf`; 0 when it can't.
+pub fn read_file(path: [u8], mut buf: [u8]) -> u64 needs { Sys } {
+    let fd = open(path, 0)
+    if fd < 0 { return 0 }
+    // Files come whole in one go. Asking again just to hear that that was all is a wasted call.
+    let n = std.num.max(Sys.read(fd, mut buf), 0).to_u64()
+    let _ = Sys.close(fd)
+    n
+}
+
+pub fn read_all(fd: i32, mut buf: [u8]) -> u64 needs { Sys } {
+    let have: u64 = 0
+    let end = buf.len()
+    while have < end {
+        let n = Sys.read(fd, mut buf[have..end])
+        if n <= 0 { break }
+        have += n.to_u64()
+    }
+    have
+}
+
+/// Writes all of `d` to `fd`, or answers false.
+pub fn write_all(fd: i32, d: [u8]) -> bool needs { Sys } {
+    let at: u64 = 0
+    while at < d.len() {
+        let n = Sys.write(fd, d[at..])
+        if n <= 0 { return false }
+        at += n.to_u64()
+    }
+    true
+}
+
+/// Replaces the file `path` in one step. Not flushed to the disk itself: after a power cut the old or new file is
+/// there, and losing either only costs a rebuild.
+pub fn save(path: [u8], a: [u8], b: [u8], c: [u8], d: [u8]) -> bool needs { Sys } {
+    let part: [u8; 1100] = [0; 1100]
+    // `path` may have room to spare after its ending NUL.
+    let size = std.bytes.find_byte(path, 0, path.len(), 0)
+    if size > 1080 { return false }
+    let end = veinkit.put(mut part, 0, path[0..size])
+    let _ = veinkit.put(mut part, end, ".new\0")
+    let fd = open(part, 0x241)
+    if fd < 0 { return false }
+    let ok = write_all(fd, a) && write_all(fd, b) && write_all(fd, c) && write_all(fd, d)
+    let _ = Sys.close(fd)
+    if ok && Sys.rename(part, path) == 0 { return true }
+    let _ = Sys.unlink(part)
+    false
+}
+
+/// What `path` is.
+@derive(Copy)
+pub struct About {
+    found: bool
+    modified_ns: u64
+    size: u64
+    mode: u64
+}
+
+/// `path` must end in NUL.
+pub fn about(path: [u8]) -> About needs { Sys } {
+    let d: [u8; 256] = [0; 256]
+    // Mode, type, size and time; whatever the system has cached will do.
+    if Sys.statx(-100, path, 0x4000, 0x243, mut d) != 0 { return About { found: false, modified_ns: 0, size: 0, mode: 0 } }
+    About {
+        found: true,
+        modified_ns: veinkit.u64_at(d, 112).wrapping_mul(1_000_000_000).wrapping_add(veinkit.u32_at(d, 120).to_u64()),
+        size: veinkit.u64_at(d, 40),
+        mode: veinkit.u16_at(d, 28),
+    }
+}
+
+/// Seconds since 1970. Asks the kernel directly: libc's quicker way costs more than it saves for a single use.
+pub fn now() -> u64 needs { Sys } { std.num.max(Sys.call(NOW, 0), 0).to_u64() }
+
+/// Makes reading from the socket `fd` give up after `ms`; 0 means never.
+pub fn patience(fd: i32, ms: u64) needs { Sys } {
+    let v: [u8; 16] = [0; 16]
+    veinkit.put64(mut v, 0, ms / 1000)
+    veinkit.put64(mut v, 8, ms % 1000 * 1000)
+    let _ = Sys.set_option(fd, 1, 20, v, 16)
+}
+
+pub fn complain(why: [u8]) needs { Sys } {
+    let d: [u8; 300] = [0; 300]
+    let end = veinkit.put(mut d, 0, "vein: ")
+    end = veinkit.put(mut d, end, why[..std.num.min(why.len(), 280)])
+    d[end] = '\n'
+    let _ = Sys.write(2, d[..end + 1])
+}

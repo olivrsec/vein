@@ -1,0 +1,61 @@
+namespace vein.field
+
+fn typed(s: str) -> Field {
+    let f = Field.new()
+    f.insert(s)
+    f
+}
+
+fn is(f: Field, s: str) -> bool { veinkit.same(f.view_of(), s) }
+
+test "editing by character and word" {
+    let f = typed("olá mundo")
+    f.edit(.DeleteWordBack)
+    assert is(f, "olá ") && f.caret == 5
+    f.edit(.CaretLeft)
+    f.edit(.DeleteBack)
+    assert is(f, "ol ") && f.caret == 2
+    f.edit(.CaretStart)
+    f.edit(.DeleteBack)
+    f.edit(.DeleteForward)
+    assert is(f, "l ")
+}
+
+test "pastes lose control characters and stay short" {
+    assert is(typed("a\nb\tc"), "abc")
+    let f = typed("x".repeat(5000))
+    assert f.len <= MAX_TEXT && f.len > 500
+    let g = Field.new()
+    g.insert([0x61, 0xff, 0xc3, 0x62])
+    assert is(g, "ab")
+}
+
+test "any run of edits keeps the caret inside the text" (seed: u64, mut random: std.Tape) {
+    let f = Field.new()
+    for _ in 0..random.pick(400) {
+        let a: vein.keys.Action = match random.pick(13) {
+            0 => .Type(0xe9),
+            1 => .Type(' '),
+            2 => .CaretLeft,
+            3 => .CaretRight,
+            4 => .WordLeft,
+            5 => .WordRight,
+            6 => .DeleteBack,
+            7 => .DeleteForward,
+            8 => .DeleteWordBack,
+            9 => .Type(0x1f600),
+            10 => .Type('x'),
+            11 => .CaretStart,
+            _ => .Type(0x65e5),
+        }
+        f.edit(a)
+        assert f.caret <= f.len && f.len <= MAX_TEXT
+        assert f.caret == f.len || f.text[f.caret] & 0xc0 != 0x80
+        let i: u64 = 0
+        while i < f.len {
+            let c = veinkit.decode(f.view_of(), i)
+            assert c.c != 0xfffd
+            i += c.len
+        }
+    }
+}

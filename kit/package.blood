@@ -1,0 +1,5 @@
+/// veinkit: what vein and vein-index must agree on. Uses no heap and no system calls.
+Package {
+    name: "veinkit"
+    version: "0.4.0"
+}

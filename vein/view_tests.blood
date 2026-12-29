@@ -1,0 +1,17 @@
+namespace vein.view
+
+test "the quick test for used pixels sees every byte" (seed: u64, mut random: std.Tape) {
+    let x: u64 = 0
+    let want: u64 = 0
+    for i in 0..8u64 {
+        let b = if random.pick(2) == 0 { 0 } else { random.pick(256) }
+        x = x | (b << (i * 8))
+        if b != 0 { want = want | (128u64 << (i * 8)) }
+    }
+    assert marked(x) == want
+}
+
+test "colours mix from paper to ink" {
+    assert blend_rgb(0x123456, 0xabcdef, 255) == 0xff123456 && blend_rgb(0x123456, 0xabcdef, 0) == 0xffabcdef
+    assert blend_rgb(0xffffff, 0, 128) == 0xff808080
+}

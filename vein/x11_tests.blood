@@ -1,0 +1,80 @@
+namespace vein.x11
+
+fn number(display: str) -> str {
+    let .Some((a, b)) = display_number(display) else { return "none" }
+    display[a..b].clone()
+}
+
+test "display names" {
+    assert number(":0") == "0" && number(":12.1") == "12" && number("unix:3") == "3"
+    assert number("") == "none" && number("box:0") == "none" && number(":x/../y") == "none" && number(":") == "none"
+}
+
+fn entry(family: u64, host: str, number: str, key: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u16_be(family.to_u16())
+    for part in [host.clone(), number.clone(), "MIT-MAGIC-COOKIE-1", key.clone()] {
+        out.push_u16_be(part.len().to_u16())
+        out.push_str(part)
+    }
+    out.into_vec()
+}
+
+fn key_in(d: [u8], number: str, host: str) -> str {
+    let ((a, b), _) = cookie(d, number, host)
+    std.text.from_utf8_lossy(d[a..b])
+}
+
+test "the login cookie for this machine and display wins" {
+    let d = entry(256, "other", "0", "AAAA")
+    d.append_copy(entry(256, "me", "1", "BBBB"))
+    d.append_copy(entry(256, "me", "0", "CCCC"))
+    assert key_in(d, "0", "me") == "CCCC"
+    assert key_in(d, "0", "nobody") == "AAAA"
+    assert key_in(d, "9", "me") == ""
+    assert cookie(d, "0", "").1 == 2 && cookie(d, "1", "").1 == 1
+}
+
+test "a cut-off login file never crashes" (seed: u64, mut random: std.Tape) {
+    let d = entry(256, "me", "0", "CCCC")
+    d.truncate(random.pick(d.len()))
+    assert key_in(d, "0", "me") == ""
+}
+
+/// The requests that open a window, for a session with these ids.
+fn opening(root: u32, base: u32, mut out: [u8]) -> u64 {
+    let s = vein.new_session()
+    s.root = root
+    s.window = base | 1
+    s.gc = base | 2
+    s.min_key = 8
+    s.max_key = 255
+    s.watch_focus(mut out)
+    s.grab_keyboard(mut out)
+    s.create_window(mut out, 710, 325, 500, 430)
+    s.create_gc(mut out)
+    s.map_window(mut out)
+    s.paint(mut out, 0x44, [vein.view.Area { x: 0, y: 0, w: 5, h: 5 }])
+    let at = s.picture(mut out, vein.view.Area { x: 1, y: 2, w: 2, h: 1 })
+    veinkit.put64(mut out, at, 0x0202020201010101)
+    s.set_text(mut out, 39, "vein")
+    s.grab_pointer(mut out)
+    let _ = s.query_keymap(mut out)
+    s.queued
+}
+
+test "a saved opening takes on a new session's ids" {
+    let old: [u8; 1024] = [0; 1024]
+    let new: [u8; 1024] = [0; 1024]
+    let n = opening(77, 0x200000, mut old)
+    assert opening(99, 0x600000, mut new) == n
+    assert adopt(mut old[0..n], 99, 0x600001, 0x600002, 710, 325)
+    assert old == new
+}
+
+test "damaged openings never crash" (seed: u64, mut random: std.Tape) {
+    let d: [u8; 1024] = [0; 1024]
+    let n = opening(77, 0x200000, mut d)
+    for _ in 0..random.pick(3) + 1 { d[random.pick(n)] = random.pick(256).to_u8() }
+    let _ = adopt(mut d[0..random.pick(n)], 1, 2, 3, 4, 5)
+}

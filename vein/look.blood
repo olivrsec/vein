@@ -1,0 +1,151 @@
+/// How a simple theme looks, as `vein-theme` describes it (`struct look` in `theme/look.h` has the same fields in the same order).
+/// Places are in pixels from the window's corner, colours are 0xRRGGBB.
+namespace vein.look
+
+@repr(C)
+@derive(Copy)
+pub struct Look {
+    width: i32
+    border: i32
+    border_rgb: i32
+    back_rgb: i32
+    bar_height: i32
+    bar_rgb: i32
+    prompt_x: i32
+    prompt_y: i32
+    prompt_rgb: i32
+    prompt_room: i32
+    entry_x: i32
+    entry_y: i32
+    entry_room: i32
+    entry_rgb: i32
+    hint_rgb: i32
+    caret_rgb: i32
+    caret_width: i32
+    /// Whether an empty search shows no caret.
+    caret_hides: i32
+    row_x: i32
+    row_y: i32
+    row_width: i32
+    row_height: i32
+    /// From one row's top to the next one's.
+    row_step: i32
+    rows: i32
+    /// A row's text, from the row's corner.
+    text_x: i32
+    text_y: i32
+    text_room: i32
+    /// Below the last row.
+    foot: i32
+    /// The window's height without results.
+    empty_height: i32
+    /// Each for normal, alternate and selected rows.
+    row_rgb: [i32; 3]
+    text_rgb: [i32; 3]
+    paper_rgb: [i32; 3]
+    /// Whether generic names are shown.
+    generic: i32
+    text_height: i32
+    blinks: i32
+    /// Whether the window keeps its height however few results there are.
+    fixed: i32
+    unused: i32
+    prompt: [u8; 64]
+    prompt_len: u64
+    hint: [u8; 64]
+    hint_len: u64
+}
+
+/// Bytes the numbers take up.
+pub const NUMBERS: u64 = 172
+/// And with both texts, as kept in a saved picture.
+pub const SIZE: u64 = 300
+
+pub fn Look.none() -> Look {
+    Look {
+        width: 0, border: 0, border_rgb: 0, back_rgb: 0, bar_height: 0, bar_rgb: 0, prompt_x: 0, prompt_y: 0, prompt_rgb: 0, prompt_room: 0, entry_x: 0, entry_y: 0,
+        entry_room: 0, entry_rgb: 0, hint_rgb: 0, caret_rgb: 0, caret_width: 0, caret_hides: 0, row_x: 0, row_y: 0, row_width: 0, row_height: 0, row_step: 0, rows: 0, text_x: 0,
+        text_y: 0, text_room: 0, foot: 0, empty_height: 0, row_rgb: [0; 3], text_rgb: [0; 3], paper_rgb: [0; 3], generic: 0, text_height: 0, blinks: 0, fixed: 0, unused: 0,
+        prompt: [0; 64], prompt_len: 0, hint: [0; 64], hint_len: 0,
+    }
+}
+
+priv fn number(d: [u8], i: u64) -> i32 { veinkit.u32_at(d, i * 4).to_i32() }
+
+/// Reads the numbers. The two texts are left empty.
+pub fn Look.read(d: [u8]) -> Look {
+    let l = Look.none()
+    let n: [i32; 43] = [0; 43]
+    for i in 0..43u64 { n[i] = number(d, i) }
+    l.width = n[0]
+    l.border = n[1]
+    l.border_rgb = n[2]
+    l.back_rgb = n[3]
+    l.bar_height = n[4]
+    l.bar_rgb = n[5]
+    l.prompt_x = n[6]
+    l.prompt_y = n[7]
+    l.prompt_rgb = n[8]
+    l.prompt_room = n[9]
+    l.entry_x = n[10]
+    l.entry_y = n[11]
+    l.entry_room = n[12]
+    l.entry_rgb = n[13]
+    l.hint_rgb = n[14]
+    l.caret_rgb = n[15]
+    l.caret_width = n[16]
+    l.caret_hides = n[17]
+    l.row_x = n[18]
+    l.row_y = n[19]
+    l.row_width = n[20]
+    l.row_height = n[21]
+    l.row_step = n[22]
+    l.rows = n[23]
+    l.text_x = n[24]
+    l.text_y = n[25]
+    l.text_room = n[26]
+    l.foot = n[27]
+    l.empty_height = n[28]
+    for i in 0..3u64 {
+        l.row_rgb[i] = n[29 + i]
+        l.text_rgb[i] = n[32 + i]
+        l.paper_rgb[i] = n[35 + i]
+    }
+    l.generic = n[38]
+    l.text_height = n[39]
+    l.blinks = n[40]
+    l.fixed = n[41]
+    l
+}
+
+/// Whether the numbers make a window that can be drawn: everything inside everything it belongs to.
+pub fn Look.sound(l: Look, wide: u64, high: u64) -> bool {
+    let all = [l.border, l.bar_height, l.prompt_x, l.prompt_y, l.prompt_room, l.entry_x, l.entry_y, l.entry_room, l.caret_width, l.row_x, l.row_y, l.row_width, l.row_height, l.text_x, l.text_y, l.text_room, l.foot, l.empty_height]
+    for v in all { if v < 0 || v > 20000 { return false } }
+    l.width > 0 && l.width.to_u64() <= wide && l.rows > 0 && l.rows <= MOST_ROWS.to_i32() && l.height(l.rows.to_u64()) <= high && l.row_step >= l.row_height && l.text_height > 0 &&
+        l.text_height <= 200 && l.text_y + l.text_height <= l.row_height && l.text_x + l.text_room <= l.row_width && l.row_x + l.row_width <= l.width - l.border &&
+        l.prompt_x + l.prompt_room <= l.width && l.entry_x + l.entry_room <= l.width - l.border && l.entry_y + l.text_height <= l.border + l.bar_height && l.prompt_y + l.text_height <= l.border + l.bar_height &&
+        l.row_y >= l.border + l.bar_height && l.empty_height >= 2 * l.border + l.bar_height && l.border <= l.foot && l.caret_width <= 64 && l.entry_room >= 8
+}
+/// Most rows a simple theme may have.
+pub const MOST_ROWS: u64 = 40
+
+/// The window's height with this many rows showing.
+pub fn Look.height(l: Look, rows: u64) -> u64 {
+    if rows == 0 { l.empty_height.to_u64() } else { l.row_y.to_u64() + (rows - 1) * l.row_step.to_u64() + (l.row_height + l.foot).to_u64() }
+}
+
+/// How many rows the window has for `total` results, empty ones included.
+pub fn Look.shown(l: Look, total: u64) -> u64 { if l.fixed != 0 { l.rows.to_u64() } else { std.num.min(total, l.rows.to_u64()) } }
+
+pub fn Look.row_top(l: Look, row: u64) -> u64 { l.row_y.to_u64() + row * l.row_step.to_u64() }
+
+/// The row at a point inside the window, if any.
+pub fn Look.row_at(l: Look, x: i64, y: i64) -> Option<u64> {
+    let dx = x - l.row_x.to_i64()
+    let dy = y - l.row_y.to_i64()
+    if dx < 0 || dx >= l.row_width.to_i64() || dy < 0 || l.row_step <= 0 { return .None }
+    if dy % l.row_step.to_i64() >= l.row_height.to_i64() { return .None }
+    let row = (dy / l.row_step.to_i64()).to_u64()
+    if row < l.rows.to_u64() { .Some(row) } else { .None }
+}

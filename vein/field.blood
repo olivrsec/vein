@@ -1,0 +1,105 @@
+/// The search box: its text and caret, kept in the session.
+namespace vein.field
+
+/// Longest search text, so a huge paste can't slow anything down.
+pub const MAX_TEXT: u64 = 512
+
+@repr(C)
+@derive(Copy)
+pub struct Field {
+    text: [u8; 512]
+    len: u64
+    /// Byte offset, always between characters.
+    caret: u64
+}
+
+pub fn Field.new() -> Field { Field { text: [0; 512], len: 0, caret: 0 } }
+pub fn Field.view_of(f: Field) -> [u8] from { f } { f.text[0..f.len] }
+
+priv fn before(f: Field, at: u64) -> u64 {
+    let i = at
+    while i > 0 {
+        i -= 1
+        if f.text[i] & 0xc0 != 0x80 { break }
+    }
+    i
+}
+
+priv fn after(f: Field, at: u64) -> u64 { if at >= f.len { f.len } else { at + veinkit.decode(f.text[0..f.len], at).len } }
+
+priv fn is_word(f: Field, at: u64) -> bool {
+    let c = f.text[at]
+    c >= 128 || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+priv fn word_left(f: Field) -> u64 {
+    let at = f.caret
+    while at > 0 && !is_word(f, before(f, at)) { at = before(f, at) }
+    while at > 0 && is_word(f, before(f, at)) { at = before(f, at) }
+    at
+}
+
+priv fn word_right(f: Field) -> u64 {
+    let at = f.caret
+    while at < f.len && !is_word(f, at) { at = after(f, at) }
+    while at < f.len && is_word(f, at) { at = after(f, at) }
+    at
+}
+
+priv fn cut(mut f: Field, from: u64, to: u64) {
+    for i in to..f.len { f.text[from + i - to] = f.text[i] }
+    f.len -= to - from
+    f.caret = from
+}
+
+pub fn Field.clear(mut f: Field) {
+    f.len = 0
+    f.caret = 0
+}
+
+/// Types `text` at the caret, leaving out line breaks, other control characters and broken bytes.
+pub fn Field.insert(mut f: Field, text: [u8]) {
+    let i: u64 = 0
+    while i < text.len() {
+        let c = veinkit.decode(text, i)
+        i += c.len
+        if c.c >= 32 && c.c != 127 && c.c != 0xfffd { f.type_char(c.c) }
+    }
+}
+
+pub fn Field.type_char(mut f: Field, c: u32) {
+    if f.len + 4 > MAX_TEXT { return }
+    let d: [u8; 4] = [0; 4]
+    let n = veinkit.encode(mut d, 0, c)
+    let i = f.len
+    while i > f.caret {
+        i -= 1
+        f.text[i + n] = f.text[i]
+    }
+    for k in 0..n { f.text[f.caret + k] = d[k] }
+    f.len += n
+    f.caret += n
+}
+
+/// Applies an editing key; others do nothing.
+pub fn Field.edit(mut f: Field, a: vein.keys.Action) {
+    let end = f.len
+    let at = f.caret
+    match a {
+        .Type(c) => f.type_char(c),
+        .CaretLeft => f.caret = before(f, at),
+        .CaretRight => f.caret = after(f, at),
+        .WordLeft => f.caret = word_left(f),
+        .WordRight => f.caret = word_right(f),
+        .CaretStart => f.caret = 0,
+        .CaretEnd => f.caret = end,
+        .DeleteBack => cut(mut f, before(f, at), at),
+        .DeleteForward => cut(mut f, at, after(f, at)),
+        .DeleteWordBack => cut(mut f, word_left(f), at),
+        .DeleteWordForward => cut(mut f, at, word_right(f)),
+        .DeleteToStart => cut(mut f, 0, at),
+        .DeleteToEnd => cut(mut f, at, end),
+        .ClearLine => cut(mut f, 0, end),
+        _ => {}
+    }
+}

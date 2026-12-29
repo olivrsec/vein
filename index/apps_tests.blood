@@ -1,0 +1,63 @@
+namespace veinindex.apps
+
+const SAMPLE: str = "# comment\n[Desktop Entry]\nType=Application\nName=Files\nName[pt]=Arquivos\nName[pt_BR]=Pastas\nName[de]=Dateien\nGenericName = File Manager \nExec=files --title %c %U\nCategories=System;Utility;\nKeywords=a\\;b;c\nTerminal=true\nbroken line\n[Desktop Action new]\nName=New\nExec=files --new\n"
+
+fn sample(langs: Vec<str>) -> Raw { parse(std.bytes.of_str(SAMPLE), langs) }
+
+test "reads the main section only" {
+    let r = sample([])
+    assert r.name == "Files" && r.generic == "File Manager"
+    assert r.exec == "files --title %c %U" && r.terminal
+    assert r.categories == ["System", "Utility"]
+    assert r.keywords == ["a;b", "c"]
+}
+
+test "the closest language wins whatever the order" {
+    assert sample(languages("pt_BR.UTF-8")).name == "Pastas"
+    assert sample(languages("pt_PT.UTF-8")).name == "Arquivos"
+    assert sample(languages("en_US.UTF-8")).name == "Files"
+    assert languages("sr_RS.UTF-8@latin") == ["sr_RS@latin", "sr_RS", "sr@latin", "sr"]
+    assert languages("C.utf8").is_empty()
+}
+
+test "junk never stops the parser" (seed: u64, mut random: std.Tape) {
+    let d: Vec<u8> = []
+    d.append_copy(std.bytes.of_str("[Desktop Entry]\n"))
+    for _ in 0..random.pick(80) { d.push(std.bytes.of_str("[]=\\;\n#N %'\"")[random.pick(12)]) }
+    let r = parse(d, ["en"])
+    assert r.kind.is_empty()
+}
+
+fn entry(name: str, more: str) -> str { "[Desktop Entry]\nType=Application\nName=$name\nExec=run $name\n$more" }
+
+test "a scan honours hiding, overrides and usage order" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        std.sys.Fs.make_dir_all("/u/applications/sub")?
+        std.sys.Fs.make_dir_all("/s/applications")?
+        std.sys.write_text("/u/applications/a.desktop", entry("Mine", ""))?
+        std.sys.write_text("/u/applications/hide.desktop", entry("Hide", "NoDisplay=true\n"))?
+        std.sys.write_text("/u/applications/sub/deep.desktop", entry("Deep", ""))?
+        std.sys.write_text("/s/applications/a.desktop", entry("Theirs", ""))?
+        std.sys.write_text("/s/applications/hide.desktop", entry("Hide", ""))?
+        std.sys.write_text("/s/applications/z.desktop", entry("Zed", ""))?
+        std.sys.write_text("/s/applications/gone.desktop", entry("Gone", "TryExec=nope\n"))?
+        let setup = Setup { roots: ["/u", "/s", "/missing"], langs: [], desktops: [], path: ["/bin"], bytewise: true }
+        let names: Vec<str> = []
+        for a in load(setup).0 { names.push("${a.name}:${a.id}") }
+        assert names == ["Deep:sub-deep.desktop", "Mine:a.desktop", "Zed:z.desktop"]
+        let folders: Vec<str> = []
+        for f in load(setup).1 { folders.push(f.0.clone()) }
+        assert folders == ["/u/applications", "/u/applications/sub", "/s/applications", "/missing/applications"]
+        assert load(setup).1[3].1 == 0
+    }
+}
+
+fn app(exec: str, terminal: bool) -> App {
+    App { id: "x", name: "Bob's App", generic: "", exec: exec.clone(), url: "", dir: "", file: "/f", categories: [], keywords: [], terminal, modified_ns: 0 }
+}
+
+test "placeholders are filled in or dropped" {
+    assert std.text.from_utf8_lossy(app("run --name %c %U 100%% %i", false).command("t")) == "run\0--name\0Bob's App\0100%\0"
+    assert std.text.from_utf8_lossy(app("top", true).command("term")) == "term\0-e\0top\0"
+    assert app("run 'oops", false).command("t").is_empty()
+}

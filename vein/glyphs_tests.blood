@@ -1,0 +1,55 @@
+namespace vein.glyphs
+
+/// A file with no fonts, `a` in two styles and `é` in one.
+fn sample() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    let table = QUICK + 1024
+    b.push_str("VGL4")
+    b.push_u32_le((table + 48 + 25).to_u32())
+    b.push_u32_le(table.to_u32())
+    b.push_u32_le(3)
+    b.push_u32_le((table + 48).to_u32())
+    b.push_u32_le(15)
+    b.push_bytes([2, 1, 1, 1, 0, 0, 0, 0])
+    for style in 0..4u32 { for c in 0..128u32 { b.push_u16_le(if c != 'a' { 0xffff } else if style == 0 { 0 } else if style == 1 { 2 } else { 0xffff }) } }
+    for key in [0x61u32, 0xe9, 0x1000061] {
+        b.push_u32_le(key)
+        b.push_u32_le(1)
+        b.push_bytes([2, 3, 255, 9])
+        b.push_u16_le(9)
+        b.push_u16_le(0)
+    }
+    for i in 0..25u32 { b.push_byte(i.to_u8()) }
+    b.into_vec()
+}
+
+test "finds letters by style" {
+    let d = sample()
+    assert usable(d)
+    let e = find(d, 'a', BOLD)
+    assert e != 0 && advance(d, e) == 9
+    let a = read(d, e)
+    assert a.width == 2 && a.stride == 8 && a.rows == 3 && a.left == -1 && a.top == 9
+    assert d[a.at] == 1
+    assert ascent(d) == 15 && under(d, 1) == (2, 1) && under(d, 0) == (0, 0)
+    assert find(d, 0xe9, REGULAR) != 0
+    assert find(d, 0xe9, BOLD) == 0 && find(d, 'b', REGULAR) == 0 && find(d, 0x4e00, REGULAR) == 0
+}
+
+test "damaged files are never trusted" (seed: u64, mut random: std.Tape) {
+    let d = sample()
+    if random.pick(4) == 0 { d.truncate(random.pick(d.len())) } else {
+        for _ in 0..random.pick(4) + 1 { d.items.set(if random.pick(2) == 0 { random.pick(32) } else { random.pick(d.len()) }, random.pick(256).to_u8()) }
+    }
+    if usable(d) {
+        for c in [0x61u32, 0xe9, 0x62] {
+            let e = find(d, c, BOLD)
+            if e != 0 {
+                let x = read(d, e)
+                assert x.at + x.stride * x.rows <= d.len()
+            }
+        }
+        let out: [u32; 4] = [0; 4]
+        let _ = extras(d, mut out)
+    }
+}

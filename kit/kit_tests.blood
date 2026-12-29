@@ -1,0 +1,35 @@
+namespace veinkit
+
+fn words(line: str) -> str {
+    let out: [u8; 200] = [0; 200]
+    let .Some(n) = split(line, mut out) else { return "broken" }
+    std.text.from_utf8_lossy(out[0..n])
+}
+
+test "commands split like a shell" {
+    assert words("a 'b c' \"d \\\" e\" f\\ g") == "a\0b c\0d \" e\0f g\0"
+    assert words("  run ''  ") == "run\0\0"
+    assert words("a 'b") == "broken" && words("a \\") == "broken"
+}
+
+test "splitting never writes past its room" (seed: u64, mut random: std.Tape) {
+    let line: Vec<u8> = []
+    for _ in 0..random.pick(60) { line.push(std.bytes.of_str("ab '\"\\#\n")[random.pick(8)]) }
+    let out = Vec.filled<u8>(random.pick(70), 0)
+    let n = out.len()
+    let _ = split(line, mut out.slice_mut(0, n))
+}
+
+test "characters survive the round trip" (seed: u64, mut random: std.Tape) {
+    let c = random.pick(0x110000).to_u32()
+    if c < 0xd800 || c > 0xdfff {
+        let d: [u8; 4] = [0; 4]
+        let n = encode(mut d, 0, c)
+        let back = decode(d[0..n], 0)
+        assert back.c == c && back.len == n
+    }
+}
+
+test "broken bytes come out one at a time" {
+    assert decode([0xff], 0).c == 0xfffd && decode([0xc3], 0).c == 0xfffd && decode([0xed, 0xa0, 0x80], 0).len == 1 && decode([0xc0, 0x80], 0).c == 0xfffd
+}

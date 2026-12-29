@@ -1,0 +1,160 @@
+/// Everything a running launcher remembers, apart from the big buffers. A plain C struct, so it can be handed
+/// between vein's parts by address.
+namespace vein
+
+/// One line of text on screen.
+@repr(C)
+@derive(Copy)
+pub struct Line {
+    /// The part with something in it.
+    ink: vein.view.Area
+    /// Stands for its look: equal hashes in equal places mean equal pixels.
+    hash: u64
+    /// Which of a row's looks it has: 0 normal, 1 alternate, 2 selected, 3 nothing there.
+    state: u64
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Span { from: u64, to: u64 }
+
+@repr(C)
+@derive(Copy)
+pub struct Session {
+    fd: i32
+    /// Address of `tmp`, for handing texts in it to other programs.
+    tmp_at: u64
+    out_at: u64
+    env: u64
+    // From the environment, as places in `args`.
+    home: Span
+    cache_home: Span
+    runtime: Span
+    path: Span
+    auth: Span
+    /// Stands for everything in the environment that affects the app list.
+    env_hash: u64
+    /// The folder holding `vein/`, ending in NUL.
+    base: [u8; 512]
+    base_len: u64
+    /// The open file of the saved picture, which also holds a copy of the index and the letters, or -1.
+    saved: i32
+
+    // The X session.
+    id_base: u32
+    root: u32
+    window: u32
+    gc: u32
+    width: u64
+    height: u64
+    min_key: u64
+    max_key: u64
+    /// Requests sent so far.
+    seq: u64
+    /// Bytes queued in `out`.
+    queued: u64
+    patience: u64
+    in_from: u64
+    in_to: u64
+    /// Where `input` starts being reusable; the keyboard table sits before it.
+    in_base: u64
+    grab_seq: u64
+    keymap_seq: u64
+    /// Where the keyboard table starts in `input`, or 0.
+    keys_at: u64
+    keys_len: u64
+    keys_per: u64
+    holding: bool
+    tries: u64
+    /// Whether what's on screen came from the saved picture and the server hasn't confirmed it.
+    unproven: bool
+
+    /// Whether the window can be transparent, and how the server names that.
+    argb: bool
+    argb_visual: u32
+    width_mm: u64
+    height_mm: u64
+
+    // The theme.
+    /// How a simple theme looks. Any other has [[simple]] false and is drawn by `vein-theme`.
+    look: vein.look.Look
+    simple: bool
+    /// The socket to `vein-theme`, or -1 when it isn't running, and its process.
+    painter: i32
+    painter_pid: i32
+    /// The file behind that memory, or -1.
+    memory: i32
+    /// Its latest answer.
+    seen: vein.theme.Answer
+    /// Length of the selected app's id, which it told us.
+    selected_len: u64
+    /// Whether the theme is known: just learned, or as the saved picture has it.
+    learned: bool
+    /// Whether vein's own drawing of it has been compared with the helper's.
+    checked: bool
+    /// Until when to trust what's known of the theme, in seconds.
+    until: u64
+    /// Whether `state` holds a usable head from the saved picture.
+    head_ok: bool
+    /// Address and half the size of the memory shared with it: its picture, then what's on screen.
+    canvas_at: u64
+    canvas_len: u64
+    /// The theme's files and when each was modified, at [[vein.THEME_STAMPS]] in `state`.
+    themes_len: u64
+    /// The user's own key bindings, in `state`.
+    bound_at: u64
+    bound_len: u64
+
+    // What's on screen.
+    shown: bool
+    /// The monitor it's centred on.
+    ax: i64
+    ay: i64
+    aw: i64
+    ah: i64
+    many: bool
+    tall: u64
+    /// Its place and width; [[tall]] is its height.
+    wx: i64
+    wy: i64
+    wide: u64
+    lines: [Line; 42]
+    line_count: u64
+    caret_on: bool
+    blinks: u64
+    /// The colour the server draws rectangles with now.
+    fill: u64
+    /// Requests sent when it was last drawn.
+    drawn: u64
+
+    /// Only make the next opening picture; show nothing.
+    quiet: bool
+
+    // What it should show.
+    /// The apps in display order: 2-byte numbers in `state`.
+    order_at: u64
+    order_len: u64
+    field: vein.field.Field
+    message: [u8; 160]
+    message_len: u64
+    found: u64
+    selected: u64
+    dead: u32
+    click_row: u64
+    click_time: u32
+    /// Whether the saved picture has to be made again before leaving.
+    rebake: bool
+    /// An app to launch once the index is up to date: the length of its id, which is at [[PENDING]] in `tmp`.
+    pending: u64
+    /// Characters to have drawn.
+    missing: [u32; 64]
+    missing_len: u64
+    letters_work: bool
+    letters_tries: u64
+}
+
+pub fn Session.say(mut s: Session, a: [u8], b: [u8]) {
+    let n = std.num.min(b.len(), 160 - a.len())
+    let end = veinkit.put(mut s.message, 0, a)
+    s.message_len = veinkit.put(mut s.message, end, b[..n])
+}

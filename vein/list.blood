@@ -1,0 +1,208 @@
+/// The app list: reads the index `vein-index` made (its format is in `kit.blood`), puts it in order using the
+/// launch history shared with rofi, and finds what matches a search.
+namespace vein.list
+
+/// More apps than anyone has; it bounds the space their order takes.
+pub const MOST: u64 = 16384
+/// Most history entries kept, as in rofi, and most read.
+const MAX_HISTORY: u64 = 25
+const MAX_READ: u64 = 64
+
+pub fn usable(d: [u8]) -> bool {
+    if d.len() < veinkit.HEAD || !d[0..4].eq(veinkit.MAGIC) || veinkit.u32_at(d, 4).to_u64() != d.len() { return false }
+    veinkit.u32_at(d, 36).to_u64() + count(d) * 4 <= d.len() && count(d) <= MOST
+}
+
+pub fn count(d: [u8]) -> u64 { if d.len() < veinkit.HEAD { 0 } else { veinkit.u32_at(d, 32).to_u64() } }
+pub fn hash(d: [u8]) -> u64 { veinkit.u64_at(d, 8) }
+pub fn serial(d: [u8]) -> u64 { veinkit.u64_at(d, 16) }
+pub fn stamps(d: [u8]) -> [u8] from { d } {
+    let at = veinkit.u32_at(d, 24).to_u64()
+    d[at..at + veinkit.u32_at(d, 28).to_u64()]
+}
+
+/// Whether every folder in a list of stamps is as it was.
+pub fn unchanged(d: [u8]) -> bool needs { vein.sys.Sys } {
+    let at: u64 = 0
+    while at + 10 <= d.len() {
+        let n = veinkit.u16_at(d, at + 8)
+        if n == 0 || at + 10 + n > d.len() || d[at + 9 + n] != 0 { return false }
+        if vein.sys.about(d[at + 10..at + 10 + n]).modified_ns != veinkit.u64_at(d, at) { return false }
+        at += 10 + n
+    }
+    true
+}
+
+priv fn record(d: [u8], app: u64) -> u64 { veinkit.u32_at(d, veinkit.u32_at(d, 36).to_u64() + app * 4).to_u64() }
+
+pub fn part(d: [u8], app: u64, field: u64) -> [u8] from { d } {
+    let r = record(d, app)
+    let from = r + veinkit.RECORD
+    for k in 0..field { from += veinkit.u16_at(d, r + k * 2) }
+    d[from..from + veinkit.u16_at(d, r + field * 2)]
+}
+
+/// The lowercase name, and the lowercase generic name.
+pub fn lower_name(d: [u8], app: u64) -> [u8] from { d } { part(d, app, veinkit.SEARCH)[0..veinkit.u16_at(d, record(d, app) + 18)] }
+pub fn lower_generic(d: [u8], app: u64) -> [u8] from { d } {
+    let r = record(d, app)
+    let from = veinkit.u16_at(d, r + 18) + 1
+    part(d, app, veinkit.SEARCH)[from..from + veinkit.u16_at(d, r + 20)]
+}
+/// When its `.desktop` file was modified.
+pub fn stamp(d: [u8], app: u64) -> u64 { veinkit.u64_at(d, record(d, app) + 32) }
+
+pub fn find_id(d: [u8], id: [u8]) -> Option<u64> {
+    for app in 0..count(d) { if veinkit.same(part(d, app, veinkit.ID), id) { return .Some(app) } }
+    .None
+}
+
+/// One line of the history file: how often an app was launched, and where its id is in the text.
+@derive(Copy)
+priv struct Launch { count: u64, from: u64, to: u64 }
+
+priv fn read_history(text: [u8], mut out: [Launch; 64]) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    while at < text.len() && n < MAX_READ {
+        let end = std.bytes.find_byte(text, at, text.len(), '\n')
+        let i = at
+        let count: u64 = 0
+        while i < end && text[i] >= '0' && text[i] <= '9' && i - at < 18 {
+            count = count * 10 + (text[i] - '0').to_u64()
+            i += 1
+        }
+        if i > at && i + 1 < end && text[i] == ' ' {
+            out[n] = Launch { count, from: i + 1, to: end }
+            n += 1
+        }
+        at = end + 1
+    }
+    n
+}
+
+/// The history after launching `id` once more, or after forgetting it. Answers its length.
+pub fn write_history(text: [u8], id: [u8], forget: bool, mut out: [u8]) -> u64 {
+    let l: [Launch; 64] = [Launch { count: 0, from: 0, to: 0 }; 64]
+    let n = read_history(text, mut l)
+    // An id not in the text stands at the very end, as place `from == NEW`.
+    let known = MAX_READ
+    for i in 0..n { if known == MAX_READ && veinkit.same(text[l[i].from..l[i].to], id) { known = i } }
+    if forget {
+        if known < n {
+            for i in known + 1..n { l[i - 1] = l[i] }
+            n -= 1
+        }
+    } else if known < n { l[known].count += 1 } else {
+        if n == MAX_READ { n -= 1 }
+        l[n] = Launch { count: 1, from: NEW, to: NEW }
+        n += 1
+    }
+    // Most used first; equals keep their order.
+    for i in 1..n {
+        let x = l[i]
+        let k = i
+        while k > 0 && l[k - 1].count < x.count {
+            l[k] = l[k - 1]
+            k -= 1
+        }
+        l[k] = x
+    }
+    if n == 0 { return 0 }
+    let least = l[n - 1].count
+    let at: u64 = 0
+    for i in 0..std.num.min(n, MAX_HISTORY) {
+        let size = if l[i].from == NEW { id.len() } else { l[i].to - l[i].from }
+        if at + size + 24 > out.len() { break }
+        at = put_number(mut out, at, l[i].count - least)
+        out[at] = ' '
+        at = if l[i].from == NEW { veinkit.put(mut out, at + 1, id) } else { veinkit.put(mut out, at + 1, text[l[i].from..l[i].to]) }
+        out[at] = '\n'
+        at += 1
+    }
+    at
+}
+const NEW: u64 = 0xffffffff
+
+priv fn put_number(mut out: [u8], at: u64, v: u64) -> u64 {
+    let d: [u8; 20] = [0; 20]
+    let n: u64 = 0
+    let x = v
+    loop {
+        d[n] = '0' + (x % 10).to_u8()
+        n += 1
+        x = x / 10
+        if x == 0 { break }
+    }
+    for i in 0..n { out[at + i] = d[n - 1 - i] }
+    at + n
+}
+
+pub fn in_history(text: [u8], id: [u8]) -> bool {
+    let l: [Launch; 64] = [Launch { count: 0, from: 0, to: 0 }; 64]
+    for i in 0..read_history(text, mut l) { if veinkit.same(text[l[i].from..l[i].to], id) { return true } }
+    false
+}
+
+/// Writes the display order, launched apps first and then the rest by name, as 2-byte numbers.
+pub fn arrange(d: [u8], history: [u8], mut out: [u8]) -> u64 {
+    let l: [Launch; 64] = [Launch { count: 0, from: 0, to: 0 }; 64]
+    let first: [u16; 64] = [0; 64]
+    let firsts: u64 = 0
+    for i in 0..read_history(history, mut l) {
+        let .Some(app) = find_id(d, history[l[i].from..l[i].to]) else { continue }
+        let again = false
+        for k in 0..firsts { if first[k].to_u64() == app { again = true } }
+        if again { continue }
+        first[firsts] = app.to_u16()
+        firsts += 1
+    }
+    for k in 0..firsts { veinkit.put16(mut out, k * 2, first[k].to_u64()) }
+    let n = firsts
+    for app in 0..count(d) {
+        let again = false
+        for k in 0..firsts { if first[k].to_u64() == app { again = true } }
+        if again { continue }
+        veinkit.put16(mut out, n * 2, app)
+        n += 1
+    }
+    n
+}
+
+/// Fills `rank` with the matching apps, best first, and answers how many. The low 16 bits are the app.
+pub fn filter(d: [u8], order: [u8], q: vein.fuzzy.Query, mut rank: [u64]) -> u64 {
+    let n: u64 = 0
+    let room = vein.fuzzy.Room.new()
+    for i in 0..order.len() / 2 {
+        let app = veinkit.u16_at(order, i * 2)
+        if q.count == 0 {
+            rank[n] = app
+            n += 1
+        } else if q.matches(part(d, app, veinkit.SEARCH), veinkit.u64_at(d, record(d, app) + 24)) {
+            let far = q.distance(lower_name(d, app), part(d, app, veinkit.GAINS), mut room)
+            // Order by distance, then by place in the list.
+            rank[n] = ((far + 0x80000000).to_u64() << 16) | i
+            n += 1
+        }
+    }
+    if q.count == 0 { return n }
+    sort(mut rank[0..n])
+    for i in 0..n { rank[i] = veinkit.u16_at(order, (rank[i] & 0xffff) * 2) }
+    n
+}
+
+priv fn sort(mut v: [u64]) {
+    let gap = v.len() / 2
+    while gap > 0 {
+        for i in gap..v.len() {
+            let x = v[i]
+            let k = i
+            while k >= gap && v[k - gap] > x {
+                v[k] = v[k - gap]
+                k -= gap
+            }
+            v[k] = x
+        }
+        gap = if gap == 2 { 1 } else { gap * 5 / 11 }
+    }
+}

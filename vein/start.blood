@@ -1,0 +1,71 @@
+/// The very start of the program, in place of libc's own: vein needs only a sliver of what that sets up, and touching
+/// fewer pages of memory is most of what makes a program start fast.
+namespace vein.start
+
+/// Where to ask for the working space: just past the program itself, so both share the system's bookkeeping. Only a wish.
+const NEAR: u64 = 0x440000
+/// The first page holds the thread's own variables.
+const THREAD: u64 = 4096
+const PT_TLS: u64 = 7
+const AT_PHDR: u64 = 3
+const AT_PHNUM: u64 = 5
+const AT_RANDOM: u64 = 25
+
+/// Called by the C startup code with the address of the command line's words. Never returns. Until the thread's variables
+/// are in place it may not trap, so there are no checks to rely on here.
+@c_fn("__libc_start_main", signal_safe: true)
+pub fn begin(_main: u64, count: i32, words: u64) -> i32 needs { vein.sys.Sys } {
+    let env = words + (count.to_u64() + 1) * 8
+    // The system lays out the words and the variables back to back: find where they start and end.
+    let from = vein.sys.word_at(words)
+    let first = from
+    let end = from
+    let at = env
+    loop {
+        let v = vein.sys.word_at(at)
+        at += 8
+        if v == 0 { break }
+        if first == from { first = v }
+        end = v
+    }
+    if end != 0 { end += vein.sys.Sys.text_len(end) + 1 }
+    // Past the variables are facts about the program, among them where its parts are.
+    let parts: u64 = 0
+    let part_count: u64 = 0
+    let guard: u64 = 0
+    loop {
+        let kind = vein.sys.word_at(at)
+        if kind == 0 { break }
+        if kind == AT_PHDR { parts = vein.sys.word_at(at + 8) }
+        if kind == AT_RANDOM { guard = vein.sys.word_at(vein.sys.word_at(at + 8)) }
+        if kind == AT_PHNUM { part_count = vein.sys.word_at(at + 8) }
+        at += 16
+    }
+    let room = vein.sys.Sys.map(NEAR, THREAD + vein.STATE + vein.INPUT + vein.TMP + vein.RANKS * 8 + vein.OUT, 3, 0x4022, -1, 0)
+    if room > 0xfffffffffffff000 || from == 0 { vein.sys.Sys.quit(1) }
+    // The thread's variables end where its description starts, which begins with its own address.
+    let thread = room + 3072
+    for i in 0..part_count {
+        let p = parts + i * 56
+        if vein.sys.word_at(p) & 0xffffffff == PT_TLS {
+            let size = (vein.sys.word_at(p + 40) + 15) / 16 * 16
+            if size > 3072 { vein.sys.Sys.quit(1) }
+            vein.sys.copy_to(thread - size, vein.sys.word_at(p + 16), vein.sys.word_at(p + 32))
+        }
+    }
+    vein.sys.set_word(thread, thread)
+    // It's its own neighbour in the list of threads.
+    vein.sys.set_word(thread + 16, thread)
+    vein.sys.set_word(thread + 24, thread)
+    // What libc's functions check for damage to the stack with.
+    vein.sys.set_word(thread + 40, guard & 0xffffffffffffff00)
+    if vein.sys.Sys.set_thread(thread) != 0 { vein.sys.Sys.quit(1) }
+
+    let state = room + THREAD
+    let input = state + vein.STATE
+    let tmp = input + vein.INPUT
+    let rank = tmp + vein.TMP
+    let out = rank + vein.RANKS * 8
+    vein.sys.Sys.quit(vein.sys.Sys.body(from, end - from, state, vein.STATE, input, vein.INPUT, out, vein.OUT, tmp, vein.TMP, tmp, out, rank, vein.RANKS, first - from, env))
+    0
+}

@@ -1,0 +1,104 @@
+/// The drawn letters, read from the file `vein-theme` made:
+///
+///     0 "VGL4"  4 u32 file size  8 u32 letter list at  12 u32 letters  16 u32 coverage at  20 u32 ascent
+///     24 for matched text, then for matched small text: i8 line's top below the baseline, u8 its thickness
+///     32 u16 entry numbers of the first 128 characters in each of the four styles, 0xffff for none
+///     per letter, by rising key:  u32 key  u32 offset  u8 width  u8 rows  i8 left  i8 top  u16 advance  u16 0
+///     coverage bytes; offsets count from here. Each row of a letter takes 8 bytes if it's no wider, else 16, else its width, and
+///         the rest of it is zero.
+///
+/// A key is `style << 24 | character`.
+///
+/// Nothing is checked up front, which would read the whole file. Each letter is checked when it's used instead:
+/// one that points outside the file counts as missing.
+namespace vein.glyphs
+
+pub const REGULAR: u32 = 0
+pub const BOLD: u32 = 0x1000000
+pub const SMALL: u32 = 0x2000000
+pub const SMALL_BOLD: u32 = 0x3000000
+
+const QUICK: u64 = 32
+const ENTRY: u64 = 16
+
+/// One drawn character: `rows` of `width` coverage bytes from `at`, placed relative to the pen.
+@derive(Copy)
+pub struct Glyph {
+    at: u64
+    /// Bytes from one row to the next.
+    stride: u64
+    width: u64
+    rows: u64
+    left: i64
+    top: i64
+    advance: u64
+}
+
+pub fn usable(d: [u8]) -> bool {
+    d.len() >= QUICK + 1024 && d[0..4].eq("VGL4") && veinkit.u32_at(d, 4).to_u64() == d.len()
+}
+
+/// Where character `c` is described, or 0 when the file lacks it.
+pub fn find(d: [u8], c: u32, style: u32) -> u64 {
+    if d.len() < QUICK + 1024 { return 0 }
+    let table = veinkit.u32_at(d, 8).to_u64()
+    let count = veinkit.u32_at(d, 12).to_u64()
+    if table + count * ENTRY > d.len() { return 0 }
+    let key = style | c
+    let i: u64 = 0
+    if c < 128 {
+        i = veinkit.u16_at(d, QUICK + ((style >> 24) * 128 + c).to_u64() * 2)
+        if i >= count { return 0 }
+    } else {
+        let hi = count
+        while i < hi {
+            let mid = (i + hi) / 2
+            if veinkit.u32_at(d, table + mid * ENTRY) < key { i = mid + 1 } else { hi = mid }
+        }
+        if i == count || veinkit.u32_at(d, table + i * ENTRY) != key { return 0 }
+    }
+    let g = read(d, table + i * ENTRY)
+    if g.at + g.stride * g.rows > d.len() { 0 } else { table + i * ENTRY }
+}
+
+pub fn ascent(d: [u8]) -> u64 { veinkit.u32_at(d, 20).to_u64() }
+
+/// Where the line under a match goes, from the baseline, and how thick it is. `style` is 1 for text, 3 for small text.
+pub fn under(d: [u8], style: u8) -> (u64, u64) {
+    if style == 0 { return (0, 0) }
+    let at: u64 = if style == 1 { 24 } else { 26 }
+    (std.num.min(d[at].to_u64(), 100), std.num.min(d[at + 1].to_u64(), 20))
+}
+
+pub fn advance(d: [u8], entry: u64) -> u64 { veinkit.u16_at(d, entry + 12) }
+
+pub fn read(d: [u8], entry: u64) -> Glyph {
+    let offset = veinkit.u32_at(d, entry + 4).to_u64()
+    let width = d[entry + 8].to_u64()
+    Glyph {
+        at: veinkit.u32_at(d, 16).to_u64() + offset,
+        stride: if width <= 8 { 8 } else if width <= 16 { 16 } else { width },
+        width,
+        rows: d[entry + 9].to_u64(),
+        left: d[entry + 10].to_i8().to_i64(),
+        top: d[entry + 11].to_i8().to_i64(),
+        advance: veinkit.u16_at(d, entry + 12),
+    }
+}
+
+/// Lists characters beyond the usual set that the file covers, as many as fit.
+pub fn extras(d: [u8], mut out: [u32]) -> u64 {
+    if !usable(d) { return 0 }
+    let table = veinkit.u32_at(d, 8).to_u64()
+    let count = veinkit.u32_at(d, 12).to_u64()
+    if table + count * ENTRY > d.len() { return 0 }
+    let n: u64 = 0
+    for i in 0..count {
+        let key = veinkit.u32_at(d, table + i * ENTRY)
+        if key >= 256 && key < 0x1000000 && key != 0x2026 && n < out.len() {
+            out[n] = key
+            n += 1
+        }
+    }
+    n
+}

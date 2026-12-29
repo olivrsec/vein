@@ -1,0 +1,247 @@
+/// Turns X11 key events into what they mean to the launcher.
+namespace vein.keys
+
+@derive(Copy, Eq)
+pub enum Action {
+    Nothing
+    Type(u32)
+    Cancel
+    Accept
+    /// Run the typed text itself as a command.
+    RunTyped
+    Up
+    Down
+    /// The next and the previous app, which in a grid aren't below and above.
+    Next
+    Previous
+    RowLeft
+    RowRight
+    PageUp
+    PageDown
+    First
+    Last
+    CaretLeft
+    CaretRight
+    WordLeft
+    WordRight
+    CaretStart
+    CaretEnd
+    DeleteBack
+    DeleteForward
+    DeleteWordBack
+    DeleteWordForward
+    DeleteToStart
+    DeleteToEnd
+    ClearLine
+    UseSelected
+    Forget
+    PasteClipboard
+    PastePrimary
+}
+
+const SHIFT: u16 = 1
+const CAPS: u16 = 2
+const CTRL: u16 = 4
+const ALT: u16 = 8
+const NUM: u16 = 16
+const ALTGR: u16 = 128
+
+/// Symbol `col` of `key` in the server's table: 4-byte symbols, `per_key` to a key, from key `first`.
+priv fn sym(syms: [u8], first: u64, per_key: u64, key: u64, col: u64) -> u32 {
+    if key < first || col >= per_key { return 0 }
+    let i = ((key - first) * per_key + col) * 4
+    if i + 4 <= syms.len() { veinkit.u32_at(syms, i) } else { 0 }
+}
+
+/// The symbol a key gives under the held modifiers.
+pub fn lookup(syms: [u8], first: u64, per_key: u64, key: u64, state: u16) -> u32 {
+    let group = ((state >> 13) & 3).to_u64()
+    let col: u64 = if (state & ALTGR) != 0 && sym(syms, first, per_key, key, 4) != 0 { 4 } else if group == 1 && sym(syms, first, per_key, key, 2) != 0 { 2 } else { 0 }
+    let low = sym(syms, first, per_key, key, col)
+    let high = sym(syms, first, per_key, key, col + 1)
+    let shift = (state & SHIFT) != 0
+    if high >= 0xff80 && high <= 0xffbd {
+        return if ((state & NUM) != 0) != shift { high } else { low }
+    }
+    if (state & CAPS) != 0 && is_letter(low) { shift = !shift }
+    if shift && high != 0 { high } else { low }
+}
+
+priv fn is_letter(sym: u32) -> bool {
+    let c = char_of(sym)
+    c != 0 && (veinkit.fold(c) != c || std.text.upper_char(std.text.Char(c)) != c)
+}
+
+/// The character a symbol types, or 0.
+pub fn char_of(sym: u32) -> u32 {
+    if (sym >= 0x20 && sym <= 0x7e) || (sym >= 0xa0 && sym <= 0xff) { return sym }
+    if sym >= 0x01000100 && sym <= 0x0110ffff {
+        let c = sym - 0x01000000
+        return if c >= 0xd800 && c <= 0xdfff { 0 } else { c }
+    }
+    if sym == 0xff80 { return ' ' }
+    if sym >= 0xffaa && sym <= 0xffb9 { return sym - 0xff80 }
+    0
+}
+
+/// Letter pairs for each accent key: plain, then accented.
+priv fn accents(dead: u32) -> str {
+    match dead {
+        0xfe50 => "aàeèiìoòuùAÀEÈIÌOÒUÙ",
+        0xfe51 => "aáeéiíoóuúyýcçnńAÁEÉIÍOÓUÚYÝCÇNŃ",
+        0xfe52 => "aâeêiîoôuûAÂEÊIÎOÔUÛ",
+        0xfe53 => "aãoõnñiĩuũAÃOÕNÑIĨUŨ",
+        0xfe57 => "aäeëiïoöuüyÿAÄEËIÏOÖUÜ",
+        0xfe5b => "cçCÇsşSŞ",
+        _ => "",
+    }
+}
+
+priv fn is_dead(sym: u32) -> bool { sym >= 0xfe50 && sym <= 0xfe8f }
+
+/// `c` with the accent typed just before it.
+pub fn with_accent(dead: u32, c: u32) -> u32 {
+    let take = false
+    let base = true
+    for x in accents(dead).chars() {
+        if take { return x }
+        take = base && x == c
+        base = !base
+    }
+    c
+}
+
+/// What rofi's number for an action means here.
+priv fn numbered(id: u8) -> Action {
+    match id {
+        1 => .PastePrimary,
+        2 => .PasteClipboard,
+        4 => .ClearLine,
+        5 => .CaretStart,
+        6 => .CaretEnd,
+        7 => .WordLeft,
+        8 => .WordRight,
+        9 => .CaretLeft,
+        10 => .CaretRight,
+        11 => .DeleteWordBack,
+        12 => .DeleteWordForward,
+        13 => .DeleteForward,
+        14 => .DeleteBack,
+        15 => .DeleteToEnd,
+        16 => .DeleteToStart,
+        17 | 18 => .Accept,
+        19 | 20 => .RunTyped,
+        25 => .Forget,
+        26 => .RowLeft,
+        27 => .RowRight,
+        28 => .Up,
+        29 => .Down,
+        30 | 31 => .Next,
+        32 => .Previous,
+        33 => .PageUp,
+        34 => .PageDown,
+        35 => .First,
+        36 => .Last,
+        37 => .UseSelected,
+        38 => .Cancel,
+        _ => .Nothing,
+    }
+}
+
+const SUPER: u16 = 64
+/// Shift and Tab together have a symbol of their own.
+const BACK_TAB: u32 = 0xfe20
+
+/// Finds a key in the user's own bindings: 8 bytes each, a u32 symbol, a u8 of modifiers and rofi's number for the action.
+priv fn bound_to(bound: [u8], sym: u32, state: u16) -> Option<Action> {
+    let held = state & (CTRL | ALT | SUPER)
+    for i in 0..bound.len() / 8 {
+        let want = veinkit.u32_at(bound, i * 8)
+        let mods = bound[i * 8 + 4].to_u16()
+        if mods & (CTRL | ALT | SUPER) != held { continue }
+        let hit = if mods & SHIFT != 0 { state & SHIFT != 0 && veinkit.fold(want) == veinkit.fold(sym) } else {
+            // Shift may be what made the symbol: then it isn't extra.
+            want == sym && (state & SHIFT == 0 || char_of(sym) != 0 || sym == BACK_TAB)
+        }
+        if hit { return .Some(numbered(bound[i * 8 + 5])) }
+    }
+    .None
+}
+
+/// What a key press asks for. `dead` holds an accent key waiting for its letter. `bound` lists the user's own bindings, all of them; when it's empty,
+/// rofi's usual ones hold.
+pub fn action(sym: u32, state: u16, mut dead: u32, bound: [u8]) -> Action {
+    if bound.len() == 0 { return usual(sym, state, mut dead) }
+    if bound_to(bound, sym, state) is .Some(a) { return a }
+    if is_dead(sym) {
+        dead = sym
+        return .Nothing
+    }
+    // Tab and Enter type a space when they're bound to nothing, as in rofi.
+    let c = if sym == 0xff09 || sym == 0xff0d || sym == 0xff8d { 32 } else { char_of(sym) }
+    if c == 0 || state & (CTRL | ALT | SUPER) != 0 { return .Nothing }
+    let typed = with_accent(dead, c)
+    dead = 0
+    .Type(typed)
+}
+
+/// The same with the bindings rofi comes with.
+priv fn usual(sym: u32, state: u16, mut dead: u32) -> Action {
+    let shift = (state & SHIFT) != 0
+    let ctrl = (state & CTRL) != 0
+    let alt = (state & ALT) != 0
+    if is_dead(sym) {
+        dead = sym
+        return .Nothing
+    }
+    match sym {
+        0xff1b => return .Cancel,
+        0xff0d | 0xff8d => return if ctrl { .RunTyped } else { .Accept },
+        0xff08 => return if ctrl { .DeleteWordBack } else { .DeleteBack },
+        0xffff | 0xff9f => return if shift { .Forget } else { .DeleteForward },
+        0xff52 | 0xff97 => return .Up,
+        0xff54 | 0xff99 => return .Down,
+        0xff09 => return .Next,
+        BACK_TAB => return .Previous,
+        0xff51 | 0xff96 => return if ctrl { .WordLeft } else { .CaretLeft },
+        0xff53 | 0xff98 => return if ctrl { .WordRight } else { .CaretRight },
+        0xff55 | 0xff9a => return if ctrl { .RowLeft } else { .PageUp },
+        0xff56 | 0xff9b => return if ctrl { .RowRight } else { .PageDown },
+        0xff50 | 0xff95 => return .First,
+        0xff57 | 0xff9c => return .Last,
+        0xff63 | 0xff9e => return if shift { .PastePrimary } else { .PasteClipboard },
+        _ => {}
+    }
+    let c = char_of(sym)
+    if c == 0 { return .Nothing }
+    if ctrl || alt {
+        let key = veinkit.fold(c)
+        if ctrl && alt {
+            return if key == 'h' { .DeleteWordBack } else if key == 'd' { .DeleteWordForward } else { .Nothing }
+        }
+        if alt {
+            return if key == 'b' { .WordLeft } else if key == 'f' { .WordRight } else { .Nothing }
+        }
+        return match key {
+            'g' | '[' => .Cancel,
+            'j' | 'm' => .Accept,
+            'p' => .Up,
+            'n' => .Down,
+            'a' => .CaretStart,
+            'e' => .CaretEnd,
+            'b' => .CaretLeft,
+            'f' => .CaretRight,
+            'h' => .DeleteBack,
+            'd' => .DeleteForward,
+            'k' => .DeleteToEnd,
+            'u' => .DeleteToStart,
+            'w' => .ClearLine,
+            ' ' => .UseSelected,
+            'v' => if shift { .PastePrimary } else { .PasteClipboard },
+            _ => .Nothing,
+        }
+    }
+    let typed = with_accent(dead, c)
+    dead = 0
+    .Type(typed)
+}

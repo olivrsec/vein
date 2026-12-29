@@ -1,0 +1,260 @@
+/// Turns text into small pictures, letter by letter.
+namespace vein.view
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct Area {
+    x: u64
+    y: u64
+    w: u64
+    h: u64
+}
+
+pub const NOWHERE: Area = Area { x: 0, y: 0, w: 0, h: 0 }
+pub fn area(x: u64, y: u64, w: u64, h: u64) -> Area { Area { x, y, w, h } }
+
+/// Longest line, in letters. Even the narrowest ones overflow the window long before this.
+const MOST: u64 = 256
+
+/// A line of text as letters.
+pub struct Pen {
+    /// Where each letter is described, and whether it has a line under it, as part of a match.
+    priv entries: [u32; 256]
+    priv under: [u8; 256]
+    len: u64
+    wide: u64
+}
+
+pub fn Pen.new() -> Pen { Pen { entries: [0; 256], under: [0; 256], len: 0, wide: 0 } }
+
+pub fn Pen.clear(mut p: Pen) {
+    p.len = 0
+    p.wide = 0
+}
+
+/// Adds a letter. One without a picture is noted in the session and left out.
+pub fn Pen.push(mut p: Pen, mut s: vein.Session, letters: [u8], c: u32, style: u32) {
+    let e = vein.glyphs.find(letters, c, style)
+    if e == 0 {
+        let known = false
+        for i in 0..s.missing_len { if s.missing[i] == c { known = true } }
+        if !known && s.missing_len < 64 {
+            s.missing[s.missing_len] = c
+            s.missing_len += 1
+        }
+        return
+    }
+    if p.len == MOST { return }
+    p.entries[p.len] = e.to_u32()
+    p.under[p.len] = if style & vein.glyphs.BOLD != 0 { (style >> 24).to_u8() } else { 0 }
+    p.len += 1
+    p.wide += vein.glyphs.advance(letters, e)
+}
+
+pub fn Pen.text(mut p: Pen, mut s: vein.Session, letters: [u8], t: [u8]) {
+    let i: u64 = 0
+    while i < t.len() {
+        let c = veinkit.decode(t, i)
+        p.push(mut s, letters, c.c, vein.glyphs.REGULAR)
+        i += c.len
+    }
+}
+
+/// How wide letter `i` is.
+pub fn Pen.width_at(p: Pen, letters: [u8], i: u64) -> u64 { vein.glyphs.advance(letters, p.entries[i].to_u64()) }
+
+/// Drops the first letter.
+pub fn Pen.skip_first(mut p: Pen, letters: [u8]) {
+    p.wide -= p.width_at(letters, 0)
+    for i in 1..p.len {
+        p.entries[i - 1] = p.entries[i]
+        p.under[i - 1] = p.under[i]
+    }
+    p.len -= 1
+}
+
+/// Shortens text wider than `room` to end in `…`.
+pub fn Pen.fit(mut p: Pen, mut s: vein.Session, letters: [u8], room: u64) {
+    if p.wide <= room { return }
+    let dots = vein.glyphs.find(letters, 0x2026, vein.glyphs.REGULAR)
+    if dots == 0 { return }
+    let more = vein.glyphs.advance(letters, dots)
+    while p.len > 0 && (p.wide + more > room || p.len == MOST) {
+        p.len -= 1
+        p.wide -= p.width_at(letters, p.len)
+    }
+    p.push(mut s, letters, 0x2026, vein.glyphs.REGULAR)
+}
+
+/// Where a line of text goes, and in what colours.
+@derive(Copy)
+pub struct Place {
+    x: u64
+    y: u64
+    /// Widest it may be.
+    room: u64
+    tall: u64
+    ink: u32
+    paper: u32
+    /// A caret under the letters: its offset, or [[NO_CARET]], width and colour.
+    caret: u64
+    caret_width: u64
+    caret_ink: u32
+}
+
+pub const NO_CARET: u64 = 100000
+
+/// Stands for the look of these letters at this place.
+pub fn Pen.hash(p: Pen, at: Place) -> u64 {
+    let h = veinkit.mix64(p.len, at.x | (at.y << 16) | (at.caret << 32))
+    h = veinkit.mix64(h, at.ink.to_u64() | (at.paper.to_u64() << 32))
+    for i in 0..p.len { h = veinkit.mix64(h, p.entries[i].to_u64() | (p.under[i].to_u64() << 32)) }
+    h
+}
+
+pub fn join(a: Area, b: Area) -> Area {
+    if a.w == 0 { return b }
+    if b.w == 0 { return a }
+    let x = std.num.min(a.x, b.x)
+    let y = std.num.min(a.y, b.y)
+    Area { x, y, w: std.num.max(a.x + a.w, b.x + b.w) - x, h: std.num.max(a.y + a.h, b.y + b.h) - y }
+}
+
+pub fn caret_area(p: Place) -> Area { Area { x: p.x + p.caret, y: p.y, w: p.caret_width, h: p.tall } }
+
+/// The smallest area holding everything these letters mark.
+pub fn Pen.ink(p: Pen, letters: [u8], at: Place) -> Area {
+    let base = vein.glyphs.ascent(letters).to_i64()
+    let pen: i64 = 0
+    let x0 = at.room.to_i64()
+    let x1: i64 = 0
+    let y0 = at.tall.to_i64()
+    let y1: i64 = 0
+    for i in 0..p.len {
+        let g = vein.glyphs.read(letters, p.entries[i].to_u64())
+        if g.rows != 0 {
+            x0 = std.num.min(x0, pen + g.left)
+            x1 = std.num.max(x1, pen + g.left + g.width.to_i64())
+            y0 = std.num.min(y0, base - g.top)
+            y1 = std.num.max(y1, base - g.top + g.rows.to_i64())
+        }
+        let (down, thick) = vein.glyphs.under(letters, p.under[i])
+        if thick != 0 {
+            x0 = std.num.min(x0, pen)
+            x1 = std.num.max(x1, pen + g.advance.to_i64())
+            y0 = std.num.min(y0, base + down.to_i64())
+            y1 = std.num.max(y1, base + (down + thick).to_i64())
+        }
+        pen += g.advance.to_i64()
+    }
+    x0 = std.num.max(x0, 0)
+    y0 = std.num.max(y0, 0)
+    x1 = std.num.min(x1, at.room.to_i64())
+    y1 = std.num.min(y1, at.tall.to_i64())
+    let ink = if x0 >= x1 || y0 >= y1 { NOWHERE } else {
+        Area { x: at.x + x0.to_u64(), y: at.y + y0.to_u64(), w: (x1 - x0).to_u64(), h: (y1 - y0).to_u64() }
+    }
+    if at.caret == NO_CARET { ink } else { join(ink, caret_area(at)) }
+}
+
+/// `a` mixed into `b`, `c` parts in 255, for each colour.
+priv fn blend_rgb(a: u32, b: u32, c: u32) -> u32 {
+    let out: u32 = 0xff000000
+    for k in 0..3u32 {
+        let by = k * 8
+        out = out | (std.num.min(veinkit.scale((a >> by) & 255, c) + veinkit.scale((b >> by) & 255, 255 - c), 255) << by)
+    }
+    out
+}
+
+/// Draws the part of the line that falls in `area` into `out`, 4 bytes per pixel, by way of `cover`: how much ink each pixel gets,
+/// 1 byte per pixel.
+pub fn Pen.draw(p: Pen, letters: [u8], at: Place, area: Area, mut cover: [u8], mut out: [u8]) {
+    let w = area.w
+    let h = area.h
+    for i in 0..cover.len() { cover[i] = 0 }
+    // Offsets from the area's corner to the line's own start; letters stop at the line's right limit.
+    let x0 = at.x.to_i64() - area.x.to_i64()
+    let y0 = at.y.to_i64() - area.y.to_i64()
+    let base = vein.glyphs.ascent(letters).to_i64()
+    let limit = std.num.min(w.to_i64(), x0 + at.room.to_i64())
+    let edge = std.num.max(x0, 0)
+    let pen = x0
+    for i in 0..p.len {
+        let g = vein.glyphs.read(letters, p.entries[i].to_u64())
+        let left = pen + g.left
+        let from = if left < edge { (edge - left).to_u64() } else { 0 }
+        let to = std.num.min(g.width.to_i64(), limit - left)
+        let top = y0 + base - g.top
+        // Nearly always a letter lies whole inside its line. Then its rows are laid down 8 pixels at a time.
+        let whole = g.width <= 16 && from == 0 && to == g.width.to_i64() && top >= 0 && base >= g.top && base - g.top + g.rows.to_i64() <= at.tall.to_i64() &&
+            top + g.rows.to_i64() <= h.to_i64()
+        if whole {
+            for gy in 0..g.rows {
+                let to_at = (top.to_u64() + gy) * w + left.to_u64()
+                for k in 0..g.stride / 8 {
+                    let src = g.at + gy * g.stride + k * 8
+                    let new = veinkit.u64_at(letters, src)
+                    if new == 0 { continue }
+                    let to = to_at + k * 8
+                    let old = if to + 8 <= cover.len() { veinkit.u64_at(cover, to) } else { SOMETHING }
+                    if (marked(old) & marked(new)) == 0 { veinkit.put64(mut cover, to, old | new) } else {
+                        let n = std.num.min(8, g.width - k * 8)
+                        add(mut cover[to..to + n], letters[src..src + n])
+                    }
+                }
+            }
+        }
+        for gy in 0..if whole { 0 } else { g.rows } {
+            let line = base - g.top + gy.to_i64()
+            let y = y0 + line
+            if line < 0 || line >= at.tall.to_i64() || y < 0 || y >= h.to_i64() || to <= from.to_i64() { continue }
+            let to_at = y.to_u64() * w + (left + from.to_i64()).to_u64()
+            let src = g.at + gy * g.stride
+            add(mut cover[to_at..to_at + to.to_u64() - from], letters[src + from..src + to.to_u64()])
+        }
+        let (down, thick) = vein.glyphs.under(letters, p.under[i])
+        for k in 0..thick {
+            let line = base + (down + k).to_i64()
+            let y = y0 + line
+            if line >= at.tall.to_i64() || y < 0 || y >= h.to_i64() { continue }
+            let a = std.num.clamp(pen, 0, limit).to_u64()
+            let b = std.num.clamp(pen + g.advance.to_i64(), 0, limit).to_u64()
+            for j in y.to_u64() * w + a..y.to_u64() * w + b { cover[j] = 255 }
+        }
+        pen += g.advance.to_i64()
+    }
+    // Work out what each amount of ink looks like just once.
+    let tint: [u32; 256] = [0; 256]
+    for c in 0..256u32 { tint[c.to_u64()] = blend_rgb(at.ink, at.paper, c) }
+    colour(mut out, cover, tint)
+    if at.caret != NO_CARET {
+        let c = caret_area(at)
+        for y in 0..c.h { for x in 0..c.w {
+            let k = (c.y + y - area.y) * w + c.x + x - area.x
+            if c.x + x < area.x + w { veinkit.put32(mut out, k * 4, blend_rgb(at.ink, at.caret_ink, cover[k].to_u32())) }
+        } }
+    }
+}
+
+const SOMETHING: u64 = 0xffffffffffffffff
+
+/// The top bit of every byte that isn't zero.
+@inline
+@overflow(wrap)
+priv fn marked(x: u64) -> u64 { (((x & 0x7f7f7f7f7f7f7f7f) + 0x7f7f7f7f7f7f7f7f) | x) & 0x8080808080808080 }
+
+/// Lays one row of a letter over what's there.
+priv fn add(mut out: [u8], src: [u8]) {
+    let n = std.num.min(out.len(), src.len())
+    for i in 0..n {
+        let c = src[i].to_u32()
+        out[i] = std.num.min(c + veinkit.scale(out[i].to_u32(), 255 - c), 255).to_u8()
+    }
+}
+
+/// Turns amounts of ink into pixels.
+priv fn colour(mut out: [u8], cover: [u8], tint: [u32; 256]) {
+    if out.len() != cover.len() * 4 { return }
+    for i in 0..cover.len() { veinkit.put32(mut out, i * 4, tint[cover[i].to_u64()]) }
+}

@@ -1,0 +1,13 @@
+/// vein: an app launcher for X11 that looks and behaves like `rofi -show drun`. Built as a C-callable library, which
+/// leaves out Blood's program startup; see `start.blood`.
+Package {
+    name: "vein"
+    version: "0.4.0"
+    deps: [Dep { name: "veinkit" }]
+    ffi: Ffi {
+        symbols: [
+            "_exit", "mmap", "madvise", "openat", "recv", "setsockopt", "close", "read", "write", "writev", "pwrite", "memcpy", "sendfile", "rename", "unlink", "statx", "socket", "connect",
+            "bind", "gethostname", "send", "socketpair", "memfd_create", "ftruncate", "fcntl", "dup2", "execvpe", "isatty", "fork", "setsid", "chdir", "execve", "posix_spawnp", "waitpid", "readlink", "syscall", "strlen", "vein_*", "__libc_start_main", "__set_thread_area",
+        ]
+    }
+}

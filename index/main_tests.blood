@@ -1,0 +1,35 @@
+namespace veinindex
+
+fn app(name: str, generic: str, words: Vec<str>) -> apps.App {
+    apps.App {
+        id: "x.desktop", name: name.clone(), generic: generic.clone(), exec: "run %U", url: "", dir: "/tmp", file: "/f", categories: ["Game"],
+        keywords: words.clone(), terminal: false, modified_ns: 77,
+    }
+}
+
+fn field(r: [u8], k: u64) -> str {
+    let at = veinkit.RECORD
+    for i in 0..k { at += veinkit.u16_at(r, i * 2) }
+    std.text.from_utf8_lossy(r[at..at + veinkit.u16_at(r, k * 2)])
+}
+
+test "a record holds everything a search and a launch need" {
+    let r = record(app("My App", "Éditor", ["Play"]), "term")
+    assert field(r, veinkit.NAME) == "My App" && field(r, veinkit.GENERIC) == "Éditor"
+    assert field(r, veinkit.SEARCH) == "my app\0éditor\0run %u\0game\0play\0"
+    assert field(r, veinkit.WORDS) == "run\0" && field(r, veinkit.FOLDER) == "/tmp\0" && field(r, veinkit.FILE) == "/f\0"
+    assert veinkit.u16_at(r, 16) == 6 && veinkit.u16_at(r, 18) == 6 && veinkit.u16_at(r, 20) == 7 && veinkit.u64_at(r, 32) == 77
+    assert veinkit.u64_at(r, 24) & veinkit.bit('q') == 0 && veinkit.u64_at(r, 24) & veinkit.bit('y') != 0
+}
+
+test "worths follow rofi" {
+    assert gains("aB c1") == [50, 44, 40, 50, 44]
+}
+
+test "an index adds up" {
+    let d = pack([app("A", "", []), app("B", "", [])], [("/a", 5), ("/b", 0)], "t", 9, 10)
+    let v = d.view_of()
+    assert v.len() == veinkit.u32_at(v, 4).to_u64() && veinkit.u64_at(v, 8) == 9 && veinkit.u32_at(v, 32) == 2
+    let second = veinkit.u32_at(v, veinkit.u32_at(v, 36).to_u64() + 4).to_u64()
+    assert field(v[second..], veinkit.NAME) == "B"
+}

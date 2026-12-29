@@ -1,0 +1,48 @@
+namespace vein.look
+
+/// rofi's realdark theme.
+fn sample() -> Look {
+    let l = Look.none()
+    l.width = 500
+    l.border = 1
+    l.bar_height = 40
+    l.prompt_x = 11
+    l.prompt_y = 11
+    l.prompt_room = 36
+    l.entry_x = 57
+    l.entry_y = 11
+    l.entry_room = 432
+    l.caret_width = 2
+    l.row_x = 6
+    l.row_y = 46
+    l.row_width = 488
+    l.row_height = 36
+    l.row_step = 38
+    l.rows = 10
+    l.text_x = 8
+    l.text_y = 8
+    l.text_room = 472
+    l.foot = 6
+    l.empty_height = 42
+    l.text_height = 20
+    l
+}
+
+test "the window's height follows the results" {
+    let l = sample()
+    assert l.sound(1920, 1080)
+    assert l.height(0) == 42 && l.height(1) == 88 && l.height(l.shown(500)) == 430
+}
+
+test "clicks land on rows, not on the gaps between them" {
+    let l = sample()
+    assert (l.row_at(20, 46) ?? 99) == 0 && (l.row_at(20, 81) ?? 99) == 0 && (l.row_at(20, 84) ?? 99) == 1
+    assert l.row_at(20, 82) is .None && l.row_at(20, 20) is .None && l.row_at(-1, 60) is .None && l.row_at(20, 430) is .None
+}
+
+test "numbers that don't fit together are refused" {
+    let l = sample()
+    l.text_room = 500
+    assert !l.sound(1920, 1080)
+    assert !sample().sound(400, 1080) && !sample().sound(1920, 300) && !Look.none().sound(1920, 1080)
+}

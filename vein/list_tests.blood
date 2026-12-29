@@ -1,0 +1,45 @@
+namespace vein.list
+
+fn after(text: str, id: str, forget: bool) -> str {
+    let out: [u8; 4096] = [0; 4096]
+    let n = write_history(text, id, forget, mut out)
+    std.text.from_utf8_lossy(out[0..n])
+}
+
+test "history counts up, sorts and stays compatible with rofi" {
+    let h = "51 t3.desktop\n39 thunar.desktop\n0 my game.desktop\n"
+    assert after(h, "thunar.desktop", false) == "51 t3.desktop\n40 thunar.desktop\n0 my game.desktop\n"
+    assert after(h, "new.desktop", false) == "51 t3.desktop\n39 thunar.desktop\n1 new.desktop\n0 my game.desktop\n"
+    assert after(h, "my game.desktop", true) == "12 t3.desktop\n0 thunar.desktop\n"
+    assert after("garbage\n\n 3\n-1 x\n", "a", false) == "0 a\n"
+    assert after("", "a", false) == "0 a\n" && after("0 a\n", "a", true) == ""
+    assert in_history(h, "t3.desktop") && !in_history(h, "t3")
+}
+
+test "history keeps 25 apps and survives junk" (seed: u64, mut random: std.Tape) {
+    let text = ""
+    for i in 0..random.pick(90) { text.push("${random.pick(50)} app$i\n") }
+    let lines: u64 = 0
+    for c in after(text, "x", false).chars() { if c == '\n' { lines += 1 } }
+    assert lines >= 1 && lines <= 25
+    let junk: Vec<u8> = []
+    for _ in 0..random.pick(300) { junk.push(if random.pick(3) == 0 { "0 \n9"[random.pick(4)..].byte(0) } else { random.pick(256).to_u8() }) }
+    let out: [u8; 4096] = [0; 4096]
+    let _ = write_history(junk, "x", false, mut out)
+}
+
+test "sorting" (seed: u64, mut random: std.Tape) {
+    let v: Vec<u64> = []
+    for _ in 0..random.pick(200) { v.push(random.pick(1000)) }
+    let want = v.clone()
+    want.sort()
+    let n = v.len()
+    sort(mut v.slice_mut(0, n))
+    assert v == want
+}
+
+test "junk is no index" (seed: u64, mut random: std.Tape) {
+    let d: Vec<u8> = []
+    for _ in 0..random.pick(200) { d.push(random.pick(256).to_u8()) }
+    assert !usable(d)
+}

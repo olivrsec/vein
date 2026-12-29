@@ -1,0 +1,501 @@
+/// Turns what the session holds into drawing requests, and saves the opening ones for the next start.
+///
+/// The saved file is `vein/first` in the cache folder, all little-endian. A head:
+///
+///     0 "VFRA"  4 u16 screen width  6 u16 height  8 u32 id base  12 u32 root  16 u32 head size  20 u32 stream size
+///     24 u16 requests  26 u16 keyboard grab's number  28 u16 keyboard table's  30 u8 min key  31 u8 max key
+///     32 u8 several monitors  33 u8 simple theme  34 u8 transparent  35 u8 key bindings of the user's own  36 u32 apps  40 u64 session hash  48 u64 index serial
+///     56 u64 good until, in seconds  64 u64 history modified_ns  72 u32 stamps at  76 u32 stamps' size  80 u32 order at
+///     84 u32 window height  88 u32 lines  92 u32 fill colour  96 4 u32 monitor  112 u32 index size  116 u32 letters' size
+///     120 u32 the part of the stamps that's about the theme  124 u32 transparent visual  128 3 u32 window x, y, width
+///     140 u32 caret-hiding request's size, or 0  144 caret-showing request  180 caret-hiding request  684 look  984 42 lines
+///
+/// then the stamps, the display order and those key bindings; then the stream, exactly the bytes to send after logging in; then
+/// copies of the index and the letters, so that one mapping of one file has all a search needs.
+namespace vein.screen
+
+pub const MAGIC: str = "VFRA"
+pub const HEAD: u64 = 3000
+pub const CARET_ON: u64 = 144
+pub const CARET_ON_SIZE: u64 = 36
+pub const CARET_OFF: u64 = 180
+const CARET_MOST: u64 = 504
+pub const LOOK_AT: u64 = 684
+const LINES_AT: u64 = 984
+const LINE: u64 = 48
+/// How long to trust that no app file was edited in place, which leaves its folder's time alone.
+pub const TRUST_SECONDS: u64 = 86400
+/// Stands for not knowing what the server last drew with.
+pub const NO_FILL: u64 = 0xffffffffffff
+/// Blinks before the caret rests: about ten seconds, as in GTK.
+pub const BLINKS: u64 = 4
+/// The state of a row with nothing in it.
+const NOTHING: u64 = 3
+
+/// Top-left corner that centres a window on its monitor, rounding as rofi does.
+pub fn corner(s: vein.Session, tall: u64) -> (i64, i64) { (s.ax + s.aw / 2 - s.wide.to_i64() / 2, s.ay + s.ah / 2 - tall.to_i64() / 2) }
+
+priv fn solid(rgb: i32) -> u32 { rgb.to_u32() | 0xff000000 }
+priv fn area(x: u64, y: u64, w: u64, h: u64) -> vein.view.Area { vein.view.area(x, y, w, h) }
+
+/// Fills `a` except for `hole`, which must lie inside it.
+priv fn fill_around(mut s: vein.Session, mut out: [u8], rgb: u32, a: vein.view.Area, hole: vein.view.Area) {
+    if hole.w == 0 {
+        s.paint(mut out, rgb, [a])
+        return
+    }
+    let below = hole.y + hole.h
+    let right = hole.x + hole.w
+    let all = [
+        area(a.x, a.y, a.w, hole.y - a.y), area(a.x, below, a.w, a.y + a.h - below), area(a.x, hole.y, hole.x - a.x, hole.h),
+        area(right, hole.y, a.x + a.w - right, hole.h),
+    ]
+    let some: [vein.view.Area; 4] = [vein.view.NOWHERE; 4]
+    let n: u64 = 0
+    for x in all { if x.w != 0 && x.h != 0 {
+        some[n] = x
+        n += 1
+    } }
+    if n != 0 { s.paint(mut out, rgb, some[0..n]) }
+}
+
+/// Draws line `i`, unless it already looks right. `full` draws only its own ink, on fresh background; otherwise it also
+/// covers what the line showed before, so the old text goes in the same step, with no blank moment between.
+priv fn put_line(mut s: vein.Session, mut out: [u8], mut cover: [u8], letters: [u8], i: u64, p: vein.view.Pen, at: vein.view.Place, full: bool, state: u64) {
+    let hash = p.hash(at)
+    let old = if full || i >= s.line_count { vein.Line { ink: vein.view.NOWHERE, hash: 0, state } } else { s.lines[i] }
+    if !full && old.hash == hash { return }
+    let ink = p.ink(letters, at)
+    s.lines[i] = vein.Line { ink, hash, state }
+    let a = vein.view.join(ink, old.ink)
+    // Past the new text, only the old has to go: a plain rectangle does that for far fewer bytes.
+    let end = if ink.w == 0 { a.x } else { ink.x + ink.w }
+    let rest = a.x + a.w - end
+    if rest >= 4 {
+        s.paint(mut out, at.paper, [area(end, a.y, rest, a.h)])
+        a.w -= rest
+    }
+    picture(mut s, mut out, mut cover, letters, p, at, a)
+}
+
+priv fn picture(mut s: vein.Session, mut out: [u8], mut cover: [u8], letters: [u8], p: vein.view.Pen, at: vein.view.Place, a: vein.view.Area) {
+    if a.w * a.h == 0 || a.w * a.h > cover.len() { return }
+    let to = s.picture(mut out, a)
+    p.draw(letters, at, a, mut cover[0..a.w * a.h], mut out[to..to + a.w * a.h * 4])
+}
+
+/// Where text in the bar goes.
+priv fn bar_place(s: vein.Session, x: i32, y: i32, room: i32, ink: i32, caret: u64) -> vein.view.Place {
+    vein.view.Place {
+        x: x.to_u64(), y: y.to_u64(), room: room.to_u64(), tall: s.look.text_height.to_u64(), ink: solid(ink), paper: solid(s.look.bar_rgb), caret,
+        caret_width: s.look.caret_width.to_u64(), caret_ink: solid(s.look.caret_rgb),
+    }
+}
+
+/// Lays out what the search box shows, and says where.
+priv fn lay_entry(mut s: vein.Session, mut p: vein.view.Pen, letters: [u8]) -> vein.view.Place {
+    p.clear()
+    let l = s.look
+    let faint = s.field.len == 0
+    let room = l.entry_room.to_u64()
+    let caret: u64 = 0
+    if faint { p.text(mut s, letters, l.hint[0..l.hint_len]) } else {
+        // Letters are added up to the caret first, dropping those a long search has to scroll past.
+        let f = s.field
+        let i: u64 = 0
+        while i < f.len {
+            if i == f.caret { caret = p.wide }
+            let c = veinkit.decode(f.view_of(), i)
+            p.push(mut s, letters, c.c, vein.glyphs.REGULAR)
+            i += c.len
+            if i <= f.caret { while p.wide + l.caret_width.to_u64() > room && p.len > 0 { p.skip_first(letters) } }
+        }
+        if f.caret == f.len { caret = p.wide }
+    }
+    let shows = s.caret_on && !(faint && l.caret_hides != 0)
+    bar_place(s, l.entry_x, l.entry_y, l.entry_room, if faint { l.hint_rgb } else { l.entry_rgb }, if shows { caret } else { vein.view.NO_CARET })
+}
+
+/// Draws the prompt and the search box.
+pub fn put_bar(mut s: vein.Session, mut out: [u8], mut cover: [u8], letters: [u8], full: bool) {
+    let p = vein.view.Pen.new()
+    let l = s.look
+    if full && l.prompt_len != 0 {
+        p.text(mut s, letters, l.prompt[0..l.prompt_len])
+        put_line(mut s, mut out, mut cover, letters, 0, p, bar_place(s, l.prompt_x, l.prompt_y, l.prompt_room, l.prompt_rgb, vein.view.NO_CARET), true, 0)
+    }
+    let at = lay_entry(mut s, mut p, letters)
+    put_line(mut s, mut out, mut cover, letters, 1, p, at, full, 0)
+}
+
+/// Lays out one result: the name, then perhaps the generic name small and slanted, with matches bold and underlined.
+priv fn lay_row(mut s: vein.Session, mut p: vein.view.Pen, index: [u8], letters: [u8], app: u64, q: vein.fuzzy.Query) {
+    let on: [bool; 600] = [false; 600]
+    let name = vein.list.part(index, app, veinkit.NAME)
+    let generic = if s.look.generic != 0 { vein.list.part(index, app, veinkit.GENERIC) } else { name[0..0] }
+    if q.tokens != 0 {
+        let chars: [u32; 600] = [0; 600]
+        let n = add_chars(mut chars, 0, vein.list.lower_name(index, app))
+        if generic.len() != 0 {
+            n = add_chars(mut chars, n, " (")
+            n = add_chars(mut chars, n, vein.list.lower_generic(index, app))
+            n = add_chars(mut chars, n, ")")
+        }
+        q.marks(chars[0..n], mut on)
+    }
+    p.clear()
+    let k: u64 = 0
+    let i: u64 = 0
+    while i < name.len() && k < 256 {
+        let c = veinkit.decode(name, i)
+        p.push(mut s, letters, c.c, if on[k] { vein.glyphs.BOLD } else { vein.glyphs.REGULAR })
+        i += c.len
+        k += 1
+    }
+    if generic.len() == 0 { return }
+    p.push(mut s, letters, ' ', if on[k] { vein.glyphs.BOLD } else { vein.glyphs.REGULAR })
+    small(mut s, mut p, letters, '(', on[k + 1])
+    k += 2
+    i = 0
+    while i < generic.len() && k < 598 {
+        let c = veinkit.decode(generic, i)
+        small(mut s, mut p, letters, c.c, on[k])
+        i += c.len
+        k += 1
+    }
+    small(mut s, mut p, letters, ')', on[k])
+}
+
+priv fn small(mut s: vein.Session, mut p: vein.view.Pen, letters: [u8], c: u32, on: bool) {
+    p.push(mut s, letters, c, if on { vein.glyphs.SMALL_BOLD } else { vein.glyphs.SMALL })
+}
+
+priv fn add_chars(mut out: [u32], n: u64, t: [u8]) -> u64 {
+    let k = n
+    let i: u64 = 0
+    while i < t.len() && k < out.len() {
+        let c = veinkit.decode(t, i)
+        out[k] = c.c
+        i += c.len
+        k += 1
+    }
+    k
+}
+
+priv fn row_count(s: vein.Session) -> u64 { s.look.shown(if s.message_len != 0 { 1 } else { s.found }) }
+
+/// Draws one row: its background where that changed, and its text.
+priv fn put_row(mut s: vein.Session, mut out: [u8], mut cover: [u8], letters: [u8], row: u64, p: vein.view.Pen, state: u64, full: bool) {
+    let l = s.look
+    let i = row + 2
+    let look = if state == NOTHING { 0 } else { state }
+    let whole = area(l.row_x.to_u64(), l.row_top(row), l.row_width.to_u64(), l.row_height.to_u64())
+    let paper = if state == NOTHING { solid(l.back_rgb) } else { solid(l.paper_rgb[look]) }
+    let at = vein.view.Place {
+        x: whole.x + l.text_x.to_u64(), y: whole.y + l.text_y.to_u64(), room: l.text_room.to_u64(), tall: l.text_height.to_u64(), ink: solid(l.text_rgb[look]), paper,
+        caret: vein.view.NO_CARET, caret_width: 0, caret_ink: 0,
+    }
+    let old = if full || i >= s.line_count { NOTHING } else { s.lines[i].state }
+    let back = if state == NOTHING { solid(l.back_rgb) } else { solid(l.row_rgb[look]) }
+    let was = if old == NOTHING { solid(l.back_rgb) } else { solid(l.row_rgb[old]) }
+    let was_paper = if old == NOTHING { was } else { solid(l.paper_rgb[old]) }
+    if (back == was && paper == was_paper) || (full && back == was && paper == back) {
+        put_line(mut s, mut out, mut cover, letters, i, p, at, full, state)
+        return
+    }
+    // Everything but the text first, then the text with its own background: no pixel goes through a wrong colour.
+    let ink = p.ink(letters, at)
+    let box = area(at.x, at.y, at.room, at.tall)
+    if back == paper { fill_around(mut s, mut out, back, whole, ink) } else {
+        fill_around(mut s, mut out, back, whole, box)
+        fill_around(mut s, mut out, paper, box, ink)
+    }
+    s.lines[i] = vein.Line { ink, hash: p.hash(at), state }
+    picture(mut s, mut out, mut cover, letters, p, at, ink)
+}
+
+/// Draws the rows, and wipes ones that are gone but still inside the window.
+priv fn put_rows(mut s: vein.Session, mut out: [u8], mut cover: [u8], rank: [u64], index: [u8], letters: [u8], full: bool) {
+    let p = vein.view.Pen.new()
+    let rows = row_count(s)
+    let room = s.look.text_room.to_u64()
+    if s.message_len != 0 {
+        let m = s.message
+        p.text(mut s, letters, m[0..s.message_len])
+        p.fit(mut s, letters, room)
+        put_row(mut s, mut out, mut cover, letters, 0, p, 0, full)
+        p.clear()
+        for i in 1..rows { put_row(mut s, mut out, mut cover, letters, i, p, NOTHING, full) }
+    } else {
+        let q = vein.fuzzy.Query.of(s.field.view_of())
+        let page = s.look.rows.to_u64()
+        let first = s.selected / page * page
+        for i in 0..rows {
+            p.clear()
+            let state = NOTHING
+            if first + i < s.found {
+                lay_row(mut s, mut p, index, letters, rank[first + i] & 0xffff, q)
+                p.fit(mut s, letters, room)
+                state = if first + i == s.selected { 2 } else { (first + i) & 1 }
+            }
+            put_row(mut s, mut out, mut cover, letters, i, p, state, full)
+        }
+    }
+    s.line_count = 2 + rows
+}
+
+/// Draws everything, whatever the window shows now.
+pub fn paint(mut s: vein.Session, mut out: [u8], mut cover: [u8], rank: [u64], index: [u8], letters: [u8]) {
+    let l = s.look
+    let w = l.width.to_u64()
+    let b = l.border.to_u64()
+    let bar = l.bar_height.to_u64()
+    s.wide = w
+    s.tall = tall_now(s)
+    let h = s.tall
+    // Every pixel once: the frame, the bar, then the space for rows.
+    if b != 0 { s.paint(mut out, solid(l.border_rgb), [area(0, 0, w, b), area(0, h - b, w, b), area(0, b, b, h - 2 * b), area(w - b, b, b, h - 2 * b)]) }
+    s.paint(mut out, solid(l.bar_rgb), [area(b, b, w - 2 * b, bar)])
+    if h > bar + 2 * b { s.paint(mut out, solid(l.back_rgb), [area(b, b + bar, w - 2 * b, h - bar - 2 * b)]) }
+    put_bar(mut s, mut out, mut cover, letters, true)
+    put_rows(mut s, mut out, mut cover, rank, index, letters, true)
+    s.drawn = s.seq
+}
+
+pub fn tall_now(s: vein.Session) -> u64 { s.look.height(row_count(s)) }
+
+/// Draws what differs from what the window shows now.
+pub fn update(mut s: vein.Session, mut out: [u8], mut cover: [u8], rank: [u64], index: [u8], letters: [u8]) {
+    let l = s.look
+    let w = l.width.to_u64()
+    let b = l.border.to_u64()
+    let old = s.tall
+    let new = tall_now(s)
+    if new != old {
+        let (x, y) = corner(s, new)
+        s.place(mut out, x, y, w, new)
+        s.wx = x
+        s.wy = y
+        let back = solid(l.back_rgb)
+        let edge = solid(l.border_rgb)
+        // The window keeps its contents, measured from the top, so it needs a new bottom edge, and new sides where it grew.
+        // Below the last row there's only background, which may still show a sliver of the row that was there.
+        if new > old {
+            s.paint(mut out, back, [area(b, old - b, w - 2 * b, new - old)])
+            if b != 0 { s.paint(mut out, edge, [area(0, old - b, b, new - old), area(w - b, old - b, b, new - old), area(0, new - b, w, b)]) }
+        } else {
+            let foot = l.foot.to_u64()
+            if row_count(s) != 0 && foot > b { s.paint(mut out, back, [area(b, new - foot, w - 2 * b, foot - b)]) } else if row_count(s) == 0 {
+                let top = b + l.bar_height.to_u64()
+                if new > top + b { s.paint(mut out, back, [area(b, top, w - 2 * b, new - top - b)]) }
+            }
+            if b != 0 { s.paint(mut out, edge, [area(0, new - b, w, b)]) }
+        }
+        s.tall = new
+    }
+    put_bar(mut s, mut out, mut cover, letters, false)
+    put_rows(mut s, mut out, mut cover, rank, index, letters, false)
+    if new != old { s.drawn = s.seq }
+}
+
+/// Queues the start of an opening, up to an empty window.
+pub fn open_window(mut s: vein.Session, mut out: [u8], x: i64, y: i64, w: u64, h: u64) {
+    // Every opening starts by taking the keyboard, so nothing typed meanwhile is lost.
+    s.watch_focus(mut out)
+    s.grab_keyboard(mut out)
+    s.create_window(mut out, x, y, w, h)
+    s.create_gc(mut out)
+    s.map_window(mut out)
+    s.wx = x
+    s.wy = y
+    s.wide = w
+    s.tall = h
+}
+
+/// Queues the end of one, once it's drawn.
+pub fn finish_window(mut s: vein.Session, mut out: [u8]) {
+    s.drawn = s.seq
+    s.set_text(mut out, 67, "vein\0Vein\0")
+    s.set_text(mut out, 39, "vein")
+    s.grab_pointer(mut out)
+    s.keymap_seq = s.query_keymap(mut out)
+}
+
+/// The session as it is at the start of an opening: nothing typed, the first app selected.
+pub fn fresh(s: vein.Session) -> vein.Session {
+    let t = s
+    t.queued = 0
+    t.field.clear()
+    t.selected = 0
+    t.message_len = 0
+    t.caret_on = true
+    t.fill = NO_FILL
+    t.line_count = 0
+    t
+}
+
+/// Queues the whole opening of a simple theme: the first requests of a session, up to a finished window.
+pub fn compose(mut t: vein.Session, state: [u8], mut out: [u8], mut cover: [u8], mut rank: [u64], index: [u8], letters: [u8]) {
+    t.found = vein.list.filter(index, state[t.order_at..t.order_at + t.order_len * 2], vein.fuzzy.Query.of(""), mut rank)
+    t.wide = t.look.width.to_u64()
+    t.argb = false
+    let (x, y) = corner(t, tall_now(t))
+    open_window(mut t, mut out, x, y, t.wide, tall_now(t))
+    // Drawn into directly, within microseconds of appearing: preparing it off screen would nearly double the time.
+    paint(mut t, mut out, mut cover, rank, index, letters)
+    finish_window(mut t, mut out)
+}
+
+/// Saves the opening just composed in `t` as the next start's picture. `before` is how many requests came before it.
+pub fn save(mut s: vein.Session, t: vein.Session, before: u64, mut state: [u8], out: [u8], mut cover: [u8], index: [u8], letters: [u8], history_ns: u64, until: u64) needs { vein.sys.Sys } {
+    let size = t.queued
+    for i in 0..HEAD { state[i] = 0 }
+    let _ = veinkit.put(mut state, 0, MAGIC)
+    veinkit.put16(mut state, 4, s.width)
+    veinkit.put16(mut state, 6, s.height)
+    veinkit.put32(mut state, 8, s.id_base)
+    veinkit.put32(mut state, 12, s.root)
+    veinkit.put32(mut state, 20, size.to_u32())
+    veinkit.put16(mut state, 24, t.seq - before)
+    veinkit.put16(mut state, 26, t.grab_seq - before)
+    veinkit.put16(mut state, 28, t.keymap_seq - before)
+    state[30] = s.min_key.to_u8()
+    state[31] = s.max_key.to_u8()
+    state[32] = if s.many { 1 } else { 0 }
+    state[33] = if s.simple { 1 } else { 0 }
+    state[34] = if t.argb { 1 } else { 0 }
+    veinkit.put32(mut state, 36, s.order_len.to_u32())
+    veinkit.put64(mut state, 40, s.env_hash)
+    veinkit.put64(mut state, 48, vein.list.serial(index))
+    veinkit.put64(mut state, 56, until)
+    veinkit.put64(mut state, 64, history_ns)
+    veinkit.put32(mut state, 84, t.tall.to_u32())
+    veinkit.put32(mut state, 88, t.line_count.to_u32())
+    veinkit.put32(mut state, 92, (t.fill & 0xffffffff).to_u32())
+    let place: [i64; 4] = [s.ax, s.ay, s.aw, s.ah]
+    for i in 0..4u64 { veinkit.put32(mut state, 96 + i * 4, place[i].to_i32().to_u32()) }
+    veinkit.put32(mut state, 112, index.len().to_u32())
+    veinkit.put32(mut state, 116, letters.len().to_u32())
+    veinkit.put32(mut state, 124, if t.argb { s.argb_visual } else { 0 })
+    let window: [i64; 3] = [t.wx, t.wy, t.wide.to_i64()]
+    for i in 0..3u64 { veinkit.put32(mut state, 128 + i * 4, window[i].to_i32().to_u32()) }
+    for i in 0..t.line_count {
+        let l = t.lines[i]
+        let at = LINES_AT + i * LINE
+        veinkit.put64(mut state, at, l.ink.x)
+        veinkit.put64(mut state, at + 8, l.ink.y)
+        veinkit.put64(mut state, at + 16, l.ink.w)
+        veinkit.put64(mut state, at + 24, l.ink.h)
+        veinkit.put64(mut state, at + 32, l.hash)
+        veinkit.put64(mut state, at + 40, l.state)
+    }
+    if s.simple { save_look(t, mut state, mut cover, letters) }
+    // The order is already in `state`, but the stamps go first.
+    let folders = vein.list.stamps(index)
+    let stamps = folders.len() + s.themes_len
+    let order_at = (HEAD + stamps + 7) / 8 * 8
+    let bound_at = order_at + s.order_len * 2
+    let end = bound_at + s.bound_len
+    // Too many folders to keep track of: without a saved picture every start checks everything.
+    if end + 8 > vein.THEME_STAMPS { return }
+    for i in 0..s.order_len * 2 { state[order_at + i] = state[s.order_at + i] }
+    std.slice.copy_within(mut state, bound_at, s.bound_at, s.bound_len)
+    state[35] = (s.bound_len / 8).to_u8()
+    let at = veinkit.put(mut state, HEAD, folders)
+    for i in 0..s.themes_len { state[at + i] = state[vein.THEME_STAMPS + i] }
+    for i in HEAD + stamps..order_at { state[i] = 0 }
+    veinkit.put32(mut state, 72, HEAD.to_u32())
+    veinkit.put32(mut state, 76, stamps.to_u32())
+    veinkit.put32(mut state, 80, order_at.to_u32())
+    veinkit.put32(mut state, 120, s.themes_len.to_u32())
+    veinkit.put32(mut state, 16, end.to_u32())
+    if s.missing_len == 0 && t.missing_len == 0 {
+        let path: [u8; 600] = [0; 600]
+        let _ = vein.path_in(s, "vein/first\0", mut path)
+        let _ = vein.sys.save(path, state[0..end], out[0..size], index, letters)
+    }
+}
+
+/// Puts the look in the head, and requests for the caret alone, hidden and shown.
+priv fn save_look(t: vein.Session, mut state: [u8], mut cover: [u8], letters: [u8]) {
+    let l = t.look
+    for i in 0..vein.look.NUMBERS { state[LOOK_AT + i] = state[vein.LOOK_NUMBERS + i] }
+    state[LOOK_AT + vein.look.NUMBERS - 2] = l.prompt_len.to_u8()
+    state[LOOK_AT + vein.look.NUMBERS - 1] = l.hint_len.to_u8()
+    let _ = veinkit.put(mut state, LOOK_AT + vein.look.NUMBERS, l.prompt[0..64])
+    let _ = veinkit.put(mut state, LOOK_AT + vein.look.NUMBERS + 64, l.hint[0..64])
+    let u = t
+    let p = vein.view.Pen.new()
+    let at = lay_entry(mut u, mut p, letters)
+    if at.caret == vein.view.NO_CARET { return }
+    let caret = vein.view.caret_area(at)
+    if 24 + caret.w * caret.h * 4 > CARET_MOST { return }
+    let ink = u.look.entry_rgb
+    let _ = ink
+    u.queued = CARET_OFF
+    let to = u.picture(mut state, caret)
+    at.caret = vein.view.NO_CARET
+    p.draw(letters, at, caret, mut cover[0..caret.w * caret.h], mut state[to..to + caret.w * caret.h * 4])
+    veinkit.put32(mut state, 140, (u.queued - CARET_OFF).to_u32())
+    // Letters over the caret are drawn again by the next real change; until then the caret covers them, by a pixel at most.
+    u.queued = CARET_ON
+    u.fill = NO_FILL
+    u.paint(mut state, solid(l.caret_rgb), [caret])
+}
+
+/// Takes in the head of a saved opening whose stream has been sent.
+pub fn adopt(mut s: vein.Session, state: [u8]) {
+    let before = s.seq
+    s.seq += veinkit.u16_at(state, 24)
+    s.grab_seq = before + veinkit.u16_at(state, 26)
+    s.keymap_seq = before + veinkit.u16_at(state, 28)
+    s.drawn = s.seq
+    s.fill = veinkit.u32_at(state, 92).to_u64()
+    s.order_at = veinkit.u32_at(state, 80).to_u64()
+    s.order_len = veinkit.u32_at(state, 36).to_u64()
+    s.found = s.order_len
+    s.bound_at = s.order_at + s.order_len * 2
+    s.bound_len = state[35].to_u64() * 8
+    s.tall = veinkit.u32_at(state, 84).to_u64()
+    s.wide = veinkit.u32_at(state, 136).to_u64()
+    s.simple = state[33] != 0
+    s.argb = state[34] != 0
+    s.line_count = veinkit.u32_at(state, 88).to_u64()
+    s.shown = true
+    s.unproven = true
+    s.blinks = BLINKS
+}
+
+/// Takes in how the window of a saved opening looks. Only a search needs that.
+pub fn adopt_lines(mut s: vein.Session, state: [u8]) -> bool {
+    if !s.simple { return true }
+    s.look = vein.look.Look.read(state[LOOK_AT..LOOK_AT + vein.look.NUMBERS])
+    s.look.prompt_len = std.num.min(state[LOOK_AT + vein.look.NUMBERS - 2].to_u64(), 64)
+    s.look.hint_len = std.num.min(state[LOOK_AT + vein.look.NUMBERS - 1].to_u64(), 64)
+    for i in 0..64u64 {
+        s.look.prompt[i] = state[LOOK_AT + vein.look.NUMBERS + i]
+        s.look.hint[i] = state[LOOK_AT + vein.look.NUMBERS + 64 + i]
+    }
+    for i in 0..s.line_count {
+        let at = LINES_AT + i * LINE
+        let ink = area(veinkit.u64_at(state, at), veinkit.u64_at(state, at + 8), veinkit.u64_at(state, at + 16), veinkit.u64_at(state, at + 24))
+        if ink.x + ink.w > s.wide || ink.y + ink.h > s.tall { return false }
+        s.lines[i] = vein.Line { ink, hash: veinkit.u64_at(state, at + 32), state: std.num.min(veinkit.u64_at(state, at + 40), NOTHING) }
+    }
+    // A look no line has, so the next drawing notices the caret is off.
+    if !s.caret_on { s.lines[1].hash = s.lines[1].hash ^ 1 }
+    s.look.sound(s.width, s.height)
+}
+
+/// Whether the head of a saved opening makes sense and suits this screen.
+pub fn suits(s: vein.Session, d: [u8]) -> bool {
+    if d.len() < HEAD || !d[0..4].eq(MAGIC) { return false }
+    let head = veinkit.u32_at(d, 16).to_u64()
+    let stamps = veinkit.u32_at(d, 72).to_u64() + veinkit.u32_at(d, 76).to_u64()
+    let order = veinkit.u32_at(d, 80).to_u64() + veinkit.u32_at(d, 36).to_u64() * 2 + d[35].to_u64() * 8
+    // The question about the keyboard is always an opening's last.
+    let whole = veinkit.u16_at(d, 24) == veinkit.u16_at(d, 28)
+    whole && head <= d.len() && stamps <= head && veinkit.u32_at(d, 120) <= veinkit.u32_at(d, 76) && order <= head && veinkit.u32_at(d, 88) <= 42 && veinkit.u16_at(d, 4) == s.width &&
+        veinkit.u16_at(d, 6) == s.height && d[30].to_u64() == s.min_key && d[31].to_u64() == s.max_key && veinkit.u32_at(d, 140).to_u64() <= CARET_MOST &&
+        (d[34] == 0 || (s.argb_visual != 0 && veinkit.u32_at(d, 124) == s.argb_visual))
+}

@@ -1,0 +1,384 @@
+/// The other side of `vein-theme`, the helper built from rofi's own theme code: starting it, asking it things, and showing its pictures.
+///
+/// `canvas` is memory shared with it: first its picture, rows a monitor's width apart, then as much again for what's on screen.
+namespace vein.theme
+
+pub const TEXT: u32 = 1
+pub const ACTION: u32 = 2
+pub const CLICK: u32 = 3
+pub const CARET: u32 = 4
+const FILES: u32 = 5
+pub const SAY: u32 = 6
+const LOOK: u32 = 7
+const LETTERS: u32 = 8
+const KEYS: u32 = 9
+
+// rofi's numbers for what a key does.
+pub const LEFT: i32 = 26
+pub const RIGHT: i32 = 27
+pub const UP: i32 = 28
+pub const DOWN: i32 = 29
+pub const NEXT: i32 = 31
+pub const PREVIOUS: i32 = 32
+pub const PAGE_UP: i32 = 33
+pub const PAGE_DOWN: i32 = 34
+pub const FIRST: i32 = 35
+pub const LAST: i32 = 36
+
+/// Where its answers go in `tmp`, and how long their fixed part is. A text follows.
+const AT: u64 = 40000
+const FIXED: u64 = 32
+const LONGEST: u64 = 4200
+
+/// What it said about the picture it just painted.
+@repr(C)
+@derive(Copy)
+pub struct Answer {
+    /// 0 when it's gone, or can't do what was asked.
+    kind: u32
+    x: i64
+    y: i64
+    w: u64
+    h: u64
+    accepted: bool
+    cancelled: bool
+    opaque: bool
+    shown: u64
+    /// Length of the text, which starts at [[vein.theme.TEXT_AT]] in `tmp`.
+    len: u64
+}
+pub const TEXT_AT: u64 = AT + FIXED
+/// Where the id of the selected app is kept in `tmp`.
+pub const SELECTED_AT: u64 = 55000
+
+priv fn signed(d: [u8], i: u64) -> i64 { veinkit.u32_at(d, i).to_i32().to_i64() }
+
+pub fn Answer.none() -> Answer { Answer { kind: 0, x: 0, y: 0, w: 0, h: 0, accepted: false, cancelled: false, opaque: false, shown: 0, len: 0 } }
+
+priv fn vein.Session.hear(mut s: vein.Session, mut tmp: [u8]) -> Answer needs { vein.sys.Sys } {
+    let none = Answer.none()
+    let n = vein.sys.Sys.recv(s.painter, mut tmp[AT..AT + LONGEST], 0)
+    if n < FIXED.to_i64() {
+        let _ = vein.sys.Sys.close(s.painter)
+        s.painter = -1
+        return none
+    }
+    let d = tmp[AT..AT + n.to_u64()]
+    let flags = veinkit.u32_at(d, 20)
+    let a = Answer {
+        kind: veinkit.u32_at(d, 0), x: signed(d, 4), y: signed(d, 8), w: std.num.max(signed(d, 12), 0).to_u64(), h: std.num.max(signed(d, 16), 0).to_u64(),
+        accepted: flags & 1 != 0, cancelled: flags & 2 != 0, opaque: flags & 4 != 0, shown: veinkit.u32_at(d, 24).to_u64(), len: n.to_u64() - FIXED,
+    }
+    if a.w > s.aw.to_u64() || a.h > s.ah.to_u64() { return none }
+    if a.kind == 1 {
+        // Keep the selected app's id where nothing else is written.
+        s.selected_len = std.bytes.find_byte(tmp, TEXT_AT, TEXT_AT + a.len, 0) - TEXT_AT
+        std.slice.copy_within(mut tmp, SELECTED_AT, TEXT_AT, s.selected_len)
+    }
+    a
+}
+
+/// Asks for something and waits for the answer.
+pub fn vein.Session.ask(mut s: vein.Session, mut tmp: [u8], kind: u32, what: i32, x: i64, y: i64, text: [u8]) -> Answer needs { vein.sys.Sys } {
+    let d: [u8; 4112] = [0; 4112]
+    veinkit.put32(mut d, 0, kind)
+    veinkit.put32(mut d, 4, what.to_u32())
+    veinkit.put32(mut d, 8, x.to_i32().to_u32())
+    veinkit.put32(mut d, 12, y.to_i32().to_u32())
+    let end = veinkit.put(mut d, 16, text[..std.num.min(text.len(), 4000)])
+    if s.painter >= 0 { let _ = vein.sys.Sys.send(s.painter, d[0..end + 1], 0x4000) }
+    s.hear(mut tmp)
+}
+
+/// Starts it for the monitor in the session. Its first picture is what it answers.
+pub fn vein.Session.start_painter(mut s: vein.Session, mut tmp: [u8]) -> Answer needs { vein.sys.Sys } {
+    s.stop_painter()
+    let ends: [i32; 2] = [0; 2]
+    if s.memory < 0 {
+        s.memory = vein.sys.Sys.memory_file("vein\0", 1)
+        let _ = vein.sys.Sys.resize(s.memory, (s.canvas_len * 2).to_i64())
+    }
+    if s.memory < 0 || vein.sys.Sys.pair(1, 0x80005, 0, mut ends) != 0 { return s.hear(mut tmp) }
+    let words: [u8; 200] = [0; 200]
+    let at = veinkit.put(mut words, 0, "vein-theme\0")
+    for v in [s.width.to_i64(), s.height.to_i64(), s.width_mm.to_i64(), s.height_mm.to_i64(), s.ax, s.ay, s.aw, s.ah] { at = vein.decimal(mut words, at, std.num.max(v, 0).to_u32()) + 1 }
+    let own: [u8; 1100] = [0; 1100]
+    vein.beside(words, mut own)
+    let list = s.pointers(words[0..at], mut tmp)
+    let pid = vein.sys.Sys.fork()
+    if pid == 0 {
+        // Out of the way of the numbers it expects them at.
+        let a = vein.sys.Sys.control(ends[1], 0, 20)
+        let b = vein.sys.Sys.control(s.memory, 0, 20)
+        let _ = vein.sys.Sys.copy_fd(a, 3)
+        let _ = vein.sys.Sys.copy_fd(b, 4)
+        let _ = vein.sys.Sys.close(a)
+        let _ = vein.sys.Sys.close(b)
+        let _ = vein.sys.Sys.exec(own, list, s.env)
+        let _ = vein.sys.Sys.exec_found(words, list, s.env)
+        vein.sys.Sys.quit(127)
+    }
+    let _ = vein.sys.Sys.close(ends[1])
+    s.painter = ends[0]
+    s.painter_pid = pid
+    s.hear(mut tmp)
+}
+
+/// Lets it go. It ends by itself when its socket closes.
+pub fn vein.Session.stop_painter(mut s: vein.Session) needs { vein.sys.Sys } {
+    if s.painter >= 0 { let _ = vein.sys.Sys.close(s.painter) }
+    if s.painter_pid > 0 {
+        let status: i32 = 0
+        let _ = vein.sys.Sys.wait(s.painter_pid, mut status, 0)
+    }
+    s.painter = -1
+    s.painter_pid = 0
+}
+
+/// Notes the files the theme comes from and when each was modified, so that a change is noticed.
+pub fn vein.Session.learn_files(mut s: vein.Session, mut state: [u8], mut tmp: [u8]) needs { vein.sys.Sys } {
+    let a = s.ask(mut tmp, FILES, 0, 0, 0, "")
+    s.themes_len = 0
+    let i = TEXT_AT
+    let end = TEXT_AT + a.len
+    while i < end {
+        let to = std.bytes.find_byte(tmp, i, end, 0)
+        if to == end || to == i { break }
+        let n = to + 1 - i
+        let at = vein.THEME_STAMPS + s.themes_len
+        if s.themes_len + n + 10 > vein.LOOK_NUMBERS - vein.THEME_STAMPS { break }
+        veinkit.put64(mut state, at, vein.sys.about(tmp[i..to + 1]).modified_ns)
+        veinkit.put16(mut state, at + 8, n)
+        let _ = veinkit.put(mut state, at + 10, tmp[i..to + 1])
+        s.themes_len += n + 10
+        i = to + 1
+    }
+}
+
+/// Learns which keys the configuration changes.
+pub fn vein.Session.learn_keys(mut s: vein.Session, mut state: [u8], mut tmp: [u8]) needs { vein.sys.Sys } {
+    let a = s.ask(mut tmp, KEYS, 0, 0, 0, "")
+    s.bound_at = vein.BOUND_KEYS
+    s.bound_len = if a.kind == 5 { std.num.min(a.len, MOST_BOUND * 8) / 8 * 8 } else { 0 }
+    let _ = veinkit.put(mut state, s.bound_at, tmp[TEXT_AT..TEXT_AT + s.bound_len])
+}
+const MOST_BOUND: u64 = 200
+
+/// Learns how the theme looks, if it's a simple one.
+pub fn vein.Session.learn_look(mut s: vein.Session, mut state: [u8], mut tmp: [u8]) -> bool needs { vein.sys.Sys } {
+    let a = s.ask(mut tmp, LOOK, 0, 0, 0, "")
+    if a.kind != 3 || a.len < vein.look.NUMBERS + 2 { return false }
+    let end = TEXT_AT + a.len
+    let from = TEXT_AT + vein.look.NUMBERS
+    let mid = std.bytes.find_byte(tmp, from, end, 0)
+    if mid >= end - 1 || mid - from > 64 { return false }
+    let last = std.bytes.find_byte(tmp, mid + 1, end, 0)
+    if last - mid - 1 > 64 { return false }
+    for i in 0..vein.look.NUMBERS { state[vein.LOOK_NUMBERS + i] = tmp[TEXT_AT + i] }
+    s.look = vein.look.Look.read(state[vein.LOOK_NUMBERS..vein.LOOK_NUMBERS + vein.look.NUMBERS])
+    s.look.prompt_len = mid - from
+    s.look.hint_len = last - mid - 1
+    for i in 0..s.look.prompt_len { s.look.prompt[i] = tmp[from + i] }
+    for i in 0..s.look.hint_len { s.look.hint[i] = tmp[mid + 1 + i] }
+    s.wide = s.look.width.to_u64()
+    s.look.sound(s.aw.to_u64(), s.ah.to_u64())
+}
+
+/// Has the letters a simple theme needs drawn into vein's file of them, with those in `missing` and the extra ones in `old`.
+pub fn vein.Session.draw_letters(mut s: vein.Session, old: [u8], mut tmp: [u8]) -> bool needs { vein.sys.Sys } {
+    let what: [u8; 4000] = [0; 4000]
+    let at = vein.path_in(s, "vein/letters\0", mut what)
+    let more: [u32; 256] = [0; 256]
+    let n = vein.glyphs.extras(old, mut more)
+    for i in 0..n + s.missing_len {
+        if at + 12 > what.len() { break }
+        what[at] = '\n'
+        at = vein.decimal(mut what, at + 1, if i < n { more[i] } else { s.missing[i - n] })
+    }
+    s.missing_len = 0
+    s.ask(mut tmp, LETTERS, 0, 0, 0, what[0..at]).kind == 4
+}
+
+/// Side of the squares pictures are compared and sent in. A row of them on the widest screen still fits in one request.
+const CELL: u64 = 16
+
+/// How many rows from `y` on, [[CELL]] at most, belong together: the background keeps its colour in a few places where there's seldom text.
+/// Cutting where it changes leaves more squares of a single colour, which take next to nothing to send.
+priv fn band(canvas: [u8], stride: u64, y: u64, w: u64, h: u64) -> u64 {
+    let most = std.num.min(CELL, h - y)
+    for x in [std.num.min(3, w - 1), w * 5 / 8, w * 7 / 8, w - std.num.min(3, w)] {
+        let first = veinkit.u32_at(canvas, (y * stride + x) * 4)
+        for j in 1..most { if veinkit.u32_at(canvas, ((y + j) * stride + x) * 4) != first {
+            most = j
+            break
+        } }
+    }
+    most
+}
+
+/// What one square needs: nothing, one colour, or its pixels.
+@derive(Copy, Eq)
+priv enum Need { Nothing, Fill(u32), Pixels }
+
+priv fn need(canvas: [u8], half: u64, stride: u64, x: u64, y: u64, w: u64, h: u64, known: bool) -> Need {
+    let first = veinkit.u32_at(canvas, (y * stride + x) * 4)
+    let one = true
+    let same = known
+    for j in 0..h {
+        let at = ((y + j) * stride + x) * 4
+        let row = canvas[at..at + w * 4]
+        if same && !row.eq(canvas[half + at..half + at + w * 4]) { same = false }
+        if one { for i in 0..w { if veinkit.u32_at(row, i * 4) != first { one = false } } }
+        if !same && !one { return .Pixels }
+    }
+    if same { .Nothing } else if one { .Fill(first) } else { .Pixels }
+}
+
+/// Queues what turns the window's contents into the helper's picture, `w` by `h`. The top left `kw` by `kh` of the window is known to
+/// show the canvas's second half, which this brings up to date.
+pub fn vein.Session.send_picture(mut s: vein.Session, mut out: [u8], mut canvas: [u8], w: u64, h: u64, kw: u64, kh: u64) {
+    let half = s.canvas_len
+    let stride = s.aw.to_u64()
+    let y: u64 = 0
+    while y < h {
+        let ch = band(canvas, stride, y, w, h)
+        let x: u64 = 0
+        while x < w {
+            // Neighbouring squares that need the same go together.
+            let start = x
+            let kind = need(canvas, half, stride, x, y, std.num.min(CELL, w - x), ch, std.num.min(x + CELL, w) <= kw && y + ch <= kh)
+            x += CELL
+            while x < w && x - start < 2048 && need(canvas, half, stride, x, y, std.num.min(CELL, w - x), ch, std.num.min(x + CELL, w) <= kw && y + ch <= kh) == kind { x += CELL }
+            x = std.num.min(x, w)
+            let a = vein.view.area(start, y, x - start, ch)
+            match kind {
+                .Nothing => {}
+                .Fill(rgb) => s.paint(mut out, rgb, [a]),
+                .Pixels => {
+                    let to = s.picture(mut out, a)
+                    for j in 0..ch {
+                        let from = ((y + j) * stride + start) * 4
+                        let _ = veinkit.put(mut out, to + j * a.w * 4, canvas[from..from + a.w * 4])
+                    }
+                }
+            }
+            if kind != .Nothing {
+                for j in 0..ch {
+                    let from = ((y + j) * stride + start) * 4
+                    std.slice.copy_within(mut canvas, half + from, from, a.w * 4)
+                }
+            }
+        }
+        y += ch
+    }
+}
+
+/// Queues the whole opening for a theme the helper draws, from the picture it answered with.
+pub fn compose(mut t: vein.Session, a: Answer, mut out: [u8], mut canvas: [u8]) {
+    t.argb = !a.opaque && t.argb_visual != 0
+    vein.screen.open_window(mut t, mut out, a.x, a.y, a.w, a.h)
+    t.send_picture(mut out, mut canvas, a.w, a.h, 0, 0)
+    vein.screen.finish_window(mut t, mut out)
+}
+
+/// Takes the helper's latest picture as what's on screen.
+pub fn vein.Session.keep_picture(s: vein.Session, mut canvas: [u8]) {
+    let stride = s.aw.to_u64() * 4
+    for y in 0..s.seen.h { std.slice.copy_within(mut canvas, s.canvas_len + y * stride, y * stride, s.seen.w * 4) }
+}
+
+/// Shows the helper's latest picture. `all` when nothing is known of what the window shows.
+pub fn vein.Session.present(mut s: vein.Session, a: Answer, mut out: [u8], mut canvas: [u8], all: bool) {
+    let kw = if all { 0 } else { std.num.min(s.wide, a.w) }
+    let kh = if all { 0 } else { std.num.min(s.tall, a.h) }
+    let moved = a.x != s.wx || a.y != s.wy || a.w != s.wide || a.h != s.tall
+    if moved { s.place(mut out, a.x, a.y, a.w, a.h) }
+    s.wx = a.x
+    s.wy = a.y
+    s.wide = a.w
+    s.tall = a.h
+    s.send_picture(mut out, mut canvas, a.w, a.h, kw, kh)
+    if moved || all { s.drawn = s.seq }
+}
+
+/// Carries out vein's own drawing requests on the second half of the canvas, as the server would on a window. False for any it wouldn't expect.
+priv fn carry_out(d: [u8], mut canvas: [u8], half: u64, stride: u64, high: u64, mut fill: u32) -> bool {
+    let at: u64 = 0
+    while at < d.len() {
+        let n = veinkit.u16_at(d, at + 2) * 4
+        if n < 8 || at + n > d.len() { return false }
+        let kind = d[at]
+        if kind == 56 { fill = veinkit.u32_at(d, at + 12) }
+        if kind == 70 {
+            for r in 0..(n - 12) / 8 {
+                let i = at + 12 + r * 8
+                let (x, y, w, h) = (veinkit.u16_at(d, i), veinkit.u16_at(d, i + 2), veinkit.u16_at(d, i + 4), veinkit.u16_at(d, i + 6))
+                if x + w > stride || y + h > high { return false }
+                for j in y..y + h { for k in x..x + w { veinkit.put32(mut canvas, half + (j * stride + k) * 4, fill) } }
+            }
+        }
+        if kind == 72 {
+            let (w, h, x, y) = (veinkit.u16_at(d, at + 12), veinkit.u16_at(d, at + 14), veinkit.u16_at(d, at + 16), veinkit.u16_at(d, at + 18))
+            if x + w > stride || y + h > high { return false }
+            for j in 0..h {
+                let from = at + 24 + j * w * 4
+                let _ = veinkit.put(mut canvas, half + ((y + j) * stride + x) * 4, d[from..from + w * 4])
+            }
+        }
+        at += n
+    }
+    true
+}
+
+/// Whether the two halves of the canvas look the same in a window of this size: at most one pixel in a thousand clearly differs.
+/// Letters that rofi joins or squeezes, such as the dots of `...`, may be a pixel off.
+priv fn alike(canvas: [u8], half: u64, stride: u64, w: u64, h: u64) -> bool {
+    let off: u64 = 0
+    for y in 0..h {
+        for x in 0..w {
+            let at = (y * stride + x) * 4
+            let clear = false
+            for k in 0..3u64 {
+                let a = canvas[at + k].to_i32()
+                let b = canvas[half + at + k].to_i32()
+                if a - b > 24 || b - a > 24 { clear = true }
+            }
+            if clear { off += 1 }
+        }
+    }
+    off * 1000 <= w * h
+}
+
+/// Checks vein's own drawing of a simple theme against the helper's, for an opening composed in `t` and then a few keys. `out` holds that opening.
+pub fn proven(t: vein.Session, mut s: vein.Session, state: [u8], mut out: [u8], mut tmp: [u8], mut rank: [u64], index: [u8], letters: [u8], mut canvas: [u8]) -> bool needs { vein.sys.Sys } {
+    let u = t
+    let half = s.canvas_len
+    let stride = s.aw.to_u64()
+    let high = s.ah.to_u64()
+    let fill: u32 = 0
+    let a = s.ask(mut tmp, TEXT, 0, 0, 0, "")
+    let order = state[t.order_at..t.order_at + t.order_len * 2]
+    // A letter most names have, a second row, the second row of fewer, nothing found, and back to everything.
+    for step in 0..6u64 {
+        if step != 0 {
+            u.queued = 0
+            u.field.clear()
+            if step < 3 { u.field.insert("e") } else if step == 3 { u.field.insert("tea") } else if step == 4 { u.field.insert("zqxj") }
+            u.selected = if step == 2 { 1 } else { 0 }
+            u.found = vein.list.filter(index, order, vein.fuzzy.Query.of(u.field.view_of()), mut rank)
+            vein.screen.update(mut u, mut out, mut tmp[0..vein.COVER], rank, index, letters)
+            a = if step == 2 { s.ask(mut tmp, ACTION, DOWN, 0, 0, "") } else { s.ask(mut tmp, ACTION, FIRST, 0, 0, "") }
+            if step != 2 { a = s.ask(mut tmp, TEXT, u.field.len.to_i32(), 0, 0, u.field.view_of()) }
+        }
+        if u.missing_len != 0 && s.letters_work {
+            // Not yet: the caller gets these letters and asks again.
+            s.missing = u.missing
+            s.missing_len = u.missing_len
+            return true
+        }
+        if a.kind != 1 || !a.opaque || a.shown != u.found || a.x != u.wx || a.y != u.wy || a.w != u.wide || a.h != u.tall { return false }
+        if !carry_out(out[0..u.queued], mut canvas, half, stride, high, mut fill) || !alike(canvas, half, stride, a.w, a.h) { return false }
+    }
+    let _ = s.ask(mut tmp, TEXT, 0, 0, 0, "")
+    true
+}

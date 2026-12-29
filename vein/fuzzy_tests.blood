@@ -1,0 +1,60 @@
+namespace vein.fuzzy
+
+/// A search against one lowercase text, as the index holds it.
+fn hit(q: str, text: str) -> bool {
+    let bits: u64 = 0
+    for c in text.chars() { if c != 0 { bits = bits | veinkit.bit(c) } }
+    Query.of(q).matches(text, bits)
+}
+
+fn far(q: str, name: str, gains: [u8]) -> i64 {
+    let room = Room.new()
+    Query.of(q).distance(name, gains, mut room)
+}
+
+test "letters match in order, in any case" {
+    assert hit("STE", "counter-strike: source\0")
+    assert !hit("ets", "steam\0")
+    assert hit("", "anything\0") && hit("   ", "anything\0")
+}
+
+test "a match stays within one text" {
+    assert !hit("ab", "xa\0bx\0")
+    assert hit("ab", "xa\0ab\0") && hit("áb", "xá\0áb\0") && !hit("áb", "xá\0bx\0")
+}
+
+test "words match in any order and a dash excludes" {
+    assert hit("code t3", "t3 code\0")
+    assert !hit("code -t3", "t3 code\0")
+    assert hit("code -zz", "t3 code\0")
+    assert !hit("-", "t3 code\0")
+}
+
+test "non-ASCII letters fold too" {
+    assert hit("ÇÃO", "configuração\0")
+}
+
+test "marks cover every repeat" {
+    let on: [bool; 5] = [true; 5]
+    Query.of("ab").marks(['a', 'b', 'x', 'a', 'b'], mut on)
+    assert on == [true, true, false, true, true]
+    Query.of("-a").marks(['a', 'a', 'a', 'a', 'a'], mut on)
+    assert on == [false, false, false, false, false]
+}
+
+test "a word start beats a match in the middle" {
+    // Worths as vein-index gives them: 50 for a word's first letter, 40 for a space.
+    assert far("ste", "steam", [50, 0, 0, 0, 0]) < far("ste", "burp suite", [50, 0, 0, 0, 40, 50, 0, 0, 0, 0])
+    assert far("x", "", []) > 0
+}
+
+test "no search upsets it" (seed: u64, mut random: std.Tape) {
+    let q: Vec<u8> = []
+    for _ in 0..random.pick(512) { q.push(random.pick(256).to_u8()) }
+    let made = Query.of(q)
+    let _ = made.matches("some text\0and é\0", 0xffffffffffffffff)
+    let on: [bool; 9] = [false; 9]
+    made.marks(['s', 'o', 'm', 'e', ' ', 't', 'e', 'x', 't'], mut on)
+    let room = Room.new()
+    let _ = made.distance("some text", [50, 0, 0, 0, 40, 50, 0, 0, 0], mut room)
+}

@@ -1,0 +1,157 @@
+/// Usage: `vein-index FILE HASH`. Reads the installed apps and writes them to FILE in the form `kit.blood` describes, with
+/// everything that can be worked out beforehand. HASH, 16 hex digits, is vein's name for the current environment.
+namespace veinindex
+
+priv fn terminal(setup: apps.Setup) -> str needs { std.sys.Fs, std.sys.Env } {
+    let own = std.sys.Env.var("TERMINAL") ?? ""
+    for name in [own, "rofi-sensible-terminal", "i3-sensible-terminal", "x-terminal-emulator", "alacritty", "kitty", "xterm"] {
+        if apps.which(name, setup.path) is .Some(_) { return name.clone() }
+    }
+    "xterm"
+}
+
+/// `t` in lower case. Anything NUL would end a text early, so it's left out.
+priv fn lower(t: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let d: [u8; 4] = [0; 4]
+    for c in t.chars() {
+        if c == 0 { continue }
+        let n = veinkit.encode(mut d, 0, veinkit.fold(c))
+        out.push_bytes(d[0..n])
+    }
+    out
+}
+
+@derive(Copy, Eq)
+priv enum Class { Lower, Upper, Digit, Other }
+
+priv fn class(c: u32) -> Class {
+    if c >= '0' && c <= '9' { return .Digit }
+    if veinkit.fold(c) != c { return .Upper }
+    if c < 128 { return if c >= 'a' && c <= 'z' { .Lower } else { .Other } }
+    if std.text.upper_char(std.text.Char(c)) != c { .Lower } else { .Other }
+}
+
+priv fn bonus(prev: Class, cur: Class) -> u8 {
+    if prev == .Other && cur != .Other { return 50 }
+    if (prev == .Lower && cur == .Upper) || (prev != .Digit && cur == .Digit) { return 44 }
+    if cur == .Other { 40 } else { 0 }
+}
+
+/// What matching each letter of `name` is worth when ranking, by rofi's rules.
+pub fn gains(name: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let prev: Class = .Other
+    for c in name.chars() {
+        if c == 0 { continue }
+        let k = class(c)
+        out.push(bonus(prev, k))
+        prev = k
+    }
+    out
+}
+
+priv fn bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(std.bytes.of_str(s))
+    out
+}
+
+/// One app's record. An absurdly long one is left out by answering nothing.
+pub fn record(a: apps.App, terminal: str) -> Vec<u8> {
+    let name = lower(a.name)
+    let generic = lower(a.generic)
+    let search: Vec<u8> = []
+    search.push_bytes(name)
+    search.push(0)
+    search.push_bytes(generic)
+    search.push(0)
+    search.push_bytes(lower(a.exec))
+    search.push(0)
+    for list in [a.categories.clone(), a.keywords.clone()] {
+        for t in list {
+            search.push_bytes(lower(t))
+            search.push(0)
+        }
+    }
+    let bits: u64 = 0
+    let i: u64 = 0
+    while i < search.len() {
+        let c = veinkit.decode(search, i)
+        if c.c != 0 { bits = bits | veinkit.bit(c.c) }
+        i += c.len
+    }
+    let fields: Vec<Vec<u8>> = [
+        bytes(a.name), bytes(a.generic), search, gains(a.name), bytes(a.id),
+        a.command(terminal), bytes("${a.dir}\0"), bytes("${a.file}\0"),
+    ]
+    let out = std.bytes.Bytes.new()
+    for f in fields {
+        if f.len() > 60000 { return [] }
+        out.push_u16_le(f.len().to_u16())
+    }
+    out.push_u16_le(fields[veinkit.GAINS].len().to_u16())
+    out.push_u16_le(name.len().to_u16())
+    out.push_u16_le(generic.len().to_u16())
+    out.push_u16_le(0)
+    out.push_u64_le(bits)
+    out.push_u64_le(a.modified_ns)
+    for f in fields { out.push_bytes(f) }
+    out.into_vec()
+}
+
+/// The whole index.
+pub fn pack(list: Vec<apps.App>, folders: Vec<(str, u64)>, terminal: str, hash: u64, serial: u64) -> std.bytes.Bytes {
+    let stamps = std.bytes.Bytes.new()
+    for f in folders {
+        stamps.push_u64_le(f.1)
+        stamps.push_u16_le((f.0.len() + 1).to_u16())
+        stamps.push_str(f.0)
+        stamps.push_byte(0)
+    }
+    let table = veinkit.HEAD + stamps.len()
+    let records: Vec<Vec<u8>> = []
+    for a in list {
+        let r = record(a, terminal)
+        if !r.is_empty() && records.len() < 65535 { records.push(move r) }
+    }
+    let at = table + records.len() * 4
+    let offsets = std.bytes.Bytes.new()
+    for r in records {
+        offsets.push_u32_le(at.to_u32())
+        at += r.len()
+    }
+    let out = std.bytes.Bytes.with_capacity(at)
+    out.push_str(veinkit.MAGIC)
+    out.push_u32_le(at.to_u32())
+    out.push_u64_le(hash)
+    out.push_u64_le(serial)
+    out.push_u32_le(veinkit.HEAD.to_u32())
+    out.push_u32_le(stamps.len().to_u32())
+    out.push_u32_le(records.len().to_u32())
+    out.push_u32_le(table.to_u32())
+    out.push_bytes(stamps.view_of())
+    out.push_bytes(offsets.view_of())
+    for r in records { out.push_bytes(r) }
+    out
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let file = std.sys.Env.arg(0) ?? ""
+        let hash: u64 = 0
+        for c in (std.sys.Env.arg(1) ?? "").chars() { hash = (hash << 4) | (if c >= 'a' { c - 'a' + 10 } else { c - '0' }).to_u64() & 15 }
+        if file.is_empty() {
+            std.sys.Stdio.eprintln("usage: vein-index FILE HASH")
+            return 2
+        }
+        let serial = apps.now_ns()
+        let setup = apps.Setup.from_env()
+        let (list, folders) = apps.load(setup)
+        let done: Result<(), std.sys.IoError> = try {
+            std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".")?
+            std.sys.Fs.write_atomic(file, pack(list, folders, terminal(setup), hash, serial).view_of())?
+        }
+        if done is .Err(_) { 1 } else { 0 }
+    }
+}

@@ -1,0 +1,592 @@
+/// vein: `rofi -show drun`, rebuilt in Blood. Draws its own window over the X11 socket.
+///
+/// It logs in and sends the picture its last run saved, straight from the file, then checks that the picture is still right.
+/// Until a key is pressed it has loaded nothing else. It never uses the heap: buffers are parts of one mapping,
+/// which only takes up memory where it's touched. Slow, rare work is left to `vein-index`, and themes too elaborate for vein to `vein-theme`.
+namespace vein
+
+const VERSION: str = "vein 0.4.0\nAn app launcher that looks and behaves like `rofi -show drun`.\n"
+/// How long the caret stays shown or hidden.
+const BLINK_MS: u64 = 1200
+/// The server says when another program, such as i3, lets go of the keyboard. In case it doesn't, ask this often, and
+/// give up after so many times.
+const GRAB_MS: u64 = 250
+const GRAB_TRIES: u64 = 20
+/// Longest wait for the server to confirm a saved picture.
+pub const PROOF_MS: u64 = 2000
+/// Two clicks on a row this close together launch it.
+const DOUBLE_CLICK_MS: u32 = 400
+const PRIMARY: u32 = 1
+
+pub const STATE: u64 = 131072
+pub const INPUT: u64 = 65536
+/// Room for a picture of a 4K screen and more; like all of this, it takes up memory only where it's used.
+pub const OUT: u64 = 50331648
+pub const TMP: u64 = 65536
+/// Working space for the largest line of text.
+pub const COVER: u64 = 40000
+/// Where `state` keeps when the theme's files were modified, and the numbers of its look.
+pub const THEME_STAMPS: u64 = 32768
+pub const LOOK_NUMBERS: u64 = 49152
+/// And the user's own key bindings.
+pub const BOUND_KEYS: u64 = 53248
+pub const RANKS: u64 = 65536
+
+/// How [[work]] ends: what its caller has to do next.
+const QUIT: i32 = 1
+const FAILED: i32 = 2
+/// Map the index and the letters, then go on.
+const LOAD: i32 = 3
+/// Have the index made again.
+const REINDEX: i32 = 4
+/// Have the letters in `missing` drawn.
+const LETTERS: i32 = 5
+/// Learn how the theme looks.
+const THEME: i32 = 7
+/// The saved picture upset the server: delete it and start over.
+const DAMAGED: i32 = 6
+
+/// Whether `a..b` of `d` starts with `name=`; answers where the value is.
+priv fn value(d: [u8], a: u64, b: u64, name: [u8]) -> Option<Span> {
+    let n = name.len()
+    if a + n >= b || d[a + n] != '=' || !d[a..a + n].eq(name) { return .None }
+    .Some(Span { from: a + n + 1, to: b })
+}
+
+/// What the app list depends on, besides files.
+const MATTERS: [str; 12] = ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_DATA_DIRS", "XDG_CURRENT_DESKTOP", "LC_ALL", "LC_MESSAGES", "LC_COLLATE", "LANG", "LANGUAGE", "PATH", "TERMINAL"]
+
+/// Takes what vein needs from the environment and answers where `DISPLAY` is. `d` holds the variables, each ending in NUL.
+priv fn Session.read_env(mut s: Session, d: [u8], first: u64) -> Span {
+    let display = Span { from: 0, to: 0 }
+    let a = first
+    while a < d.len() {
+        let b = std.bytes.find_byte(d, a, d.len(), 0)
+        let c = if b > a { d[a] } else { 0 }
+        if c == 'D' { display = value(d, a, b, "DISPLAY") ?? display }
+        if c == 'H' || c == 'X' || c == 'P' || c == 'L' || c == 'T' {
+            if value(d, a, b, "HOME") is .Some(v) { s.home = v }
+            if value(d, a, b, "PATH") is .Some(v) { s.path = v }
+            if value(d, a, b, "XAUTHORITY") is .Some(v) { s.auth = v }
+            if value(d, a, b, "XDG_CACHE_HOME") is .Some(v) { s.cache_home = v }
+            if value(d, a, b, "XDG_RUNTIME_DIR") is .Some(v) { s.runtime = v }
+            for i in 0..MATTERS.len() {
+                if value(d, a, b, MATTERS[i]) is .Some(_) { s.env_hash = s.env_hash.wrapping_add(veinkit.mix(veinkit.SEED, d[a..b])) }
+            }
+        }
+        a = b + 1
+    }
+    display
+}
+
+/// Sets the folder that holds `vein/`: the cache folder, or the session's own when that can't be written.
+priv fn Session.set_base(mut s: Session, args: [u8], fallback: bool) -> bool {
+    let from = if fallback { s.runtime } else if s.cache_home.to != s.cache_home.from { s.cache_home } else { s.home }
+    if from.to - from.from > 480 || (fallback && from.to == from.from) { return false }
+    let end = veinkit.put(mut s.base, 0, args[from.from..from.to])
+    if !fallback && s.cache_home.to == s.cache_home.from { end = veinkit.put(mut s.base, end, "/.cache") }
+    s.base_len = end
+    s.base[end] = 0
+    true
+}
+
+/// Writes the path of `name` inside the base folder. `name` ends in NUL. Answers the length without it.
+pub fn path_in(s: Session, name: [u8], mut out: [u8]) -> u64 {
+    let end = veinkit.put(mut out, 0, s.base[0..s.base_len])
+    out[end] = '/'
+    veinkit.put(mut out, end + 1, name) - 1
+}
+
+/// The history is rofi's, so it stays in the cache folder even when vein's own files can't.
+priv fn history_path(s: Session, args: [u8], mut out: [u8]) {
+    let t = s
+    if t.set_base(args, false) { let _ = path_in(t, "rofi3.druncache\0", mut out) }
+}
+
+pub fn new_session() -> Session {
+    let none = Span { from: 0, to: 0 }
+    Session {
+        fd: -1, patience: 0, saved: -1, argb: false, argb_visual: 0, width_mm: 0, height_mm: 0, look: look.Look.none(), simple: false, painter: -1, painter_pid: 0, memory: -1,
+        seen: theme.Answer.none(), selected_len: 0, learned: false, checked: false, until: 0, head_ok: false, quiet: false, canvas_at: 0, canvas_len: 0, themes_len: 0, bound_at: 0, bound_len: 0, wx: 0, wy: 0, wide: 0, tmp_at: 0, out_at: 0, env: 0, home: none, cache_home: none, runtime: none, path: none, auth: none, env_hash: 0, base: [0; 512], base_len: 0,
+        id_base: 0, root: 0, window: 0, gc: 0, width: 0, height: 0, min_key: 0, max_key: 0, seq: 0, queued: 0, in_from: 0, in_to: 0, in_base: 0,
+        grab_seq: 0, keymap_seq: 0, keys_at: 0, keys_len: 0, keys_per: 0, holding: false, tries: 0, unproven: false, shown: false,
+        ax: 0, ay: 0, aw: 0, ah: 0, many: false, tall: 0, lines: [Line { ink: view.NOWHERE, hash: 0, state: 0 }; 42], line_count: 0, caret_on: true,
+        blinks: 0, fill: screen.NO_FILL, drawn: 0, order_at: 0, order_len: 0, field: field.Field.new(), message: [0; 160], message_len: 0, found: 0, selected: 0, dead: 0,
+        click_row: x11.NONE, click_time: 0, rebake: false, pending: 0, missing: [0; 64], missing_len: 0, letters_work: true, letters_tries: 0,
+    }
+}
+
+/// Connects to display `number` and greets the server. The reply is read later: finding the picture meanwhile costs no time.
+priv fn Session.connect(mut s: Session, args: [u8], number: [u8], mut d: [u8]) -> bool needs { sys.Sys } {
+    let addr: [u8; 32] = [0; 32]
+    addr[0] = 1
+    let end = veinkit.put(mut addr, 2, "/tmp/.X11-unix/X")
+    end = veinkit.put(mut addr, end, number)
+    if sys.Sys.connect(s.fd, addr, end.to_u32() + 1) != 0 { return false }
+    let path: [u8; 512] = [0; 512]
+    let at = veinkit.put(mut path, 0, args[s.auth.from..std.num.min(s.auth.to, s.auth.from + 500)])
+    if at == 0 {
+        at = veinkit.put(mut path, 0, args[s.home.from..std.num.min(s.home.to, s.home.from + 480)])
+        let _ = veinkit.put(mut path, at, "/.Xauthority")
+    }
+    let size = sys.read_file(path, mut d[0..4096])
+    let (key, choices) = x11.cookie(d[0..size], number, "")
+    if choices > 1 {
+        let host: [u8; 128] = [0; 128]
+        let _ = sys.Sys.hostname(mut host)
+        key = x11.cookie(d[0..size], number, host[0..std.bytes.find_byte(host, 0, 127, 0)]).0
+    }
+    let hello: [u8; 128] = [0; 128]
+    let n = x11.hello(mut hello, d[key.0..key.1])
+    sys.write_all(s.fd, hello[0..n])
+}
+
+/// Reads the server's answer to the greeting. What vein needs is near its start; the rest only has to be out of the way.
+priv fn Session.logged_in(mut s: Session, mut input: [u8]) -> bool needs { sys.Sys } {
+    let have: u64 = 0
+    let kept: u64 = 0
+    loop {
+        let n = sys.Sys.read(s.fd, mut input[kept..INPUT])
+        if n <= 0 { return false }
+        have += n.to_u64()
+        kept += n.to_u64()
+        if have < 8 { continue }
+        if have >= x11.answer_len(input) { break }
+        if kept == input.len() { return false }
+    }
+    s.greet(input[0..kept])
+}
+
+/// Sends the stream of a saved opening from the open file `fd`, whose head is in `state`. Answers 1 when it's all sent, 0 when nothing is,
+/// and [[DAMAGED]] when the file ended too soon, which leaves the server waiting for the rest.
+priv fn Session.send_saved(mut s: Session, fd: i32, state: [u8], mut input: [u8], mut out: [u8], mut rank: [u64]) -> i32 needs { sys.Sys } {
+    let head = veinkit.u32_at(state, 16).to_u64()
+    let size = veinkit.u32_at(state, 20).to_u64()
+    if size > OUT || size == 0 { return 0 }
+    if state[32] != 0 {
+        s.find_monitor(mut out, mut input)
+        if !s.many { return 0 }
+    } else {
+        s.ax = 0
+        s.ay = 0
+        s.aw = s.width.to_i64()
+        s.ah = s.height.to_i64()
+    }
+    if state[32] == 0 && veinkit.u32_at(state, 8) == s.id_base && veinkit.u32_at(state, 12) == s.root {
+        // Its bytes are already right for this session, so the kernel can pass them on without a copy.
+        let at = head.to_i64()
+        let left = size
+        while left > 0 {
+            let n = sys.Sys.sendfile(s.fd, fd, mut at, left)
+            if n <= 0 { break }
+            left -= n.to_u64()
+        }
+        s.wx = short32(state, 128)
+        s.wy = short32(state, 132)
+        if left == 0 { return 1 }
+        if left != size { return DAMAGED }
+    }
+    let wide = veinkit.u32_at(state, 136).to_i32().to_i64()
+    let tall = veinkit.u32_at(state, 84).to_i32().to_i64()
+    // Where it was on its monitor. A window elsewhere than in the middle is only right on the one it was made for.
+    let x = s.ax + short32(state, 128) - short32(state, 96)
+    let y = s.ay + short32(state, 132) - short32(state, 100)
+    if s.many && (s.aw != short32(state, 104) || s.ah != short32(state, 108)) {
+        if state[33] == 0 { return 0 }
+        x = s.ax + s.aw / 2 - wide / 2
+        y = s.ay + s.ah / 2 - tall / 2
+    }
+    s.wx = x
+    s.wy = y
+    let from = sys.Sys.map(0, head + size, 1, 2, fd, 0)
+    if from > 0xfffffffffffff000 { return 0 }
+    s.send_adopted(from + head, size, x, y, mut out, mut rank)
+}
+
+/// Sends the `size` bytes of opening at address `from` with this session's ids: the requests are copied to `out` and changed there,
+/// while the pixels, nearly all of it, go straight from where they are.
+priv fn Session.send_adopted(s: Session, from: u64, size: u64, x: i64, y: i64, mut out: [u8], mut list: [u64]) -> i32 needs { sys.Sys } {
+    // `list` holds the pieces to send: where each is and how long.
+    let n: u64 = 0
+    let at: u64 = 0
+    let used: u64 = 0
+    let start: u64 = 0
+    let due: u64 = 0
+    // Once anything is sent, the rest has to be too, or the server is left waiting.
+    let failed: i32 = 0
+    while at < size {
+        let room = std.num.min(size - at, 64)
+        if used + 128 > OUT { return failed }
+        sys.copy_to(s.out_at + used, from + at, room)
+        if room < 8 { return failed }
+        let long = veinkit.u16_at(out, used + 2) * 4
+        let picture = out[used] == 72
+        let here = if picture { 24 } else { long }
+        if here > room || long < here || at + long > size { return failed }
+        if !x11.adopt(mut out[used..used + here], s.root, s.window, s.gc, x, y) { return failed }
+        used += here
+        at += long
+        if picture || at == size {
+            list[n] = s.out_at + start
+            list[n + 1] = used - start
+            list[n + 2] = from + at - (long - here)
+            list[n + 3] = long - here
+            due += used - start + long - here
+            n += 4
+            start = used
+        }
+        // The system takes 1024 pieces at a time.
+        if n == 2048 || at == size {
+            if sys.Sys.writev(s.fd, list[0..n], (n / 2).to_i32()) != due.to_i64() { return DAMAGED }
+            failed = DAMAGED
+            n = 0
+            due = 0
+        }
+    }
+    1
+}
+
+priv fn short32(d: [u8], i: u64) -> i64 { veinkit.u32_at(d, i).to_i32().to_i64() }
+priv fn short(d: [u8], i: u64) -> i64 { veinkit.u16_at(d, i).to_u16().to_i16().to_i64() }
+
+/// Finds the monitor under the mouse and whether there are several. The whole screen, if the server doesn't say.
+pub fn Session.find_monitor(mut s: Session, mut out: [u8], mut input: [u8]) needs { sys.Sys } {
+    s.ax = 0
+    s.ay = 0
+    s.aw = s.width.to_i64()
+    s.ah = s.height.to_i64()
+    s.many = false
+    let pointer_seq = s.query_pointer(mut out)
+    let randr_seq = s.query_extension(mut out, "RANDR")
+    let pointer = s.reply(out, mut input, pointer_seq)
+    if pointer == x11.NONE { return }
+    let px = short(input, pointer + 16)
+    let py = short(input, pointer + 18)
+    let randr = s.reply(out, mut input, randr_seq)
+    if randr == x11.NONE || input[randr + 8] == 0 { return }
+    let seq = s.query_monitors(mut out, input[randr + 9])
+    // Servers older than RandR 1.5 refuse this one.
+    let r = s.reply(out, mut input, seq)
+    if r == x11.NONE { return }
+    let count = veinkit.u32_at(input, r + 12).to_u64()
+    s.many = count > 1
+    let at = r + 32
+    for i in 0..count {
+        if at + 24 > s.in_to { return }
+        let (x, y, w, h) = (short(input, at + 8), short(input, at + 10), short(input, at + 12), short(input, at + 14))
+        let here = px >= x && px < x + w && py >= y && py < y + h
+        if i == 0 || here {
+            s.ax = x
+            s.ay = y
+            s.aw = w
+            s.ah = h
+        }
+        if here { return }
+        at += 24 + veinkit.u16_at(input, at + 6) * 4
+    }
+}
+
+/// The path of the program named by the first of `words`, in the folder this one is in.
+pub fn beside(words: [u8], mut own: [u8]) needs { sys.Sys } {
+    let n = std.num.max(sys.Sys.readlink("/proc/self/exe\0", mut own[0..1024]), 0).to_u64()
+    while n > 0 && own[n - 1] != '/' { n -= 1 }
+    let end = std.bytes.find_byte(words, 0, words.len(), 0)
+    let _ = veinkit.put(mut own, n, words[0..end + 1])
+}
+
+/// Runs a helper that sits beside this program, or on `PATH`, and waits for it. `words` ends each word with NUL.
+priv fn Session.help(s: Session, words: [u8], mut tmp: [u8]) -> bool needs { sys.Sys } {
+    let own: [u8; 1100] = [0; 1100]
+    beside(words, mut own)
+    let list = s.pointers(words, mut tmp)
+    let pid: i32 = 0
+    if sys.Sys.spawn(mut pid, own, 0, 0, list, s.env) != 0 && sys.Sys.spawn(mut pid, words, 0, 0, list, s.env) != 0 { return false }
+    let status: i32 = 1
+    while sys.Sys.wait(pid, mut status, 0) != pid {}
+    status == 0
+}
+
+/// Copies `words`, each ending in NUL, to `tmp`, and lists their addresses for another program.
+pub fn Session.pointers(s: Session, words: [u8], mut tmp: [u8]) -> [u64; 256] {
+    let list: [u64; 256] = [0; 256]
+    let _ = veinkit.put(mut tmp, 0, words)
+    let at: u64 = 0
+    let n: u64 = 0
+    while at < words.len() && n < 255 {
+        list[n] = s.tmp_at + at
+        n += 1
+        at = std.bytes.find_byte(words, at, words.len(), 0) + 1
+    }
+    list
+}
+
+priv fn hex(mut out: [u8], at: u64, v: u64) -> u64 {
+    for i in 0..16u64 {
+        let d = ((v >> ((15 - i) * 4)) & 15).to_u8()
+        out[at + i] = if d < 10 { '0' + d } else { 'a' + d - 10 }
+    }
+    at + 16
+}
+
+pub fn decimal(mut out: [u8], at: u64, v: u32) -> u64 {
+    let size: u64 = 1
+    let top: u32 = 1
+    while v / top >= 10 {
+        top = top * 10
+        size += 1
+    }
+    let x = v
+    for i in 0..size {
+        out[at + size - 1 - i] = '0' + (x % 10).to_u8()
+        x = x / 10
+    }
+    at + size
+}
+
+/// Has `vein-index` read the installed apps.
+priv fn Session.reindex(mut s: Session, mut tmp: [u8]) -> bool needs { sys.Sys } {
+    let words: [u8; 700] = [0; 700]
+    let at = veinkit.put(mut words, 0, "vein-index\0")
+    at = path_in(s, "vein/apps\0", mut words[at..]) + at + 1
+    at = hex(mut words, at, s.env_hash) + 1
+    if s.help(words[0..at], mut tmp) { return true }
+    sys.complain("can't run vein-index, which reads the installed apps")
+    false
+}
+
+/// Has `vein-theme` draw the letters again, with those that turned out to be missing. `old` is the file as it is.
+@export("vein_letters")
+pub fn redraw_letters(mut s: Session, old: [u8], mut tmp: [u8]) -> i32 {
+    provide { sys.Sys } {
+        if s.painter < 0 {
+            if s.canvas_len == 0 { return 0 }
+            if s.start_painter(mut tmp).kind == 0 { return 0 }
+        }
+        if s.draw_letters(old, mut tmp) { 1 } else { 0 }
+    }
+}
+
+/// A file mapped for reading; empty when it can't be.
+@derive(Copy)
+priv struct Mapped { at: u64, len: u64 }
+
+priv fn Session.map(s: Session, name: [u8]) -> Mapped needs { sys.Sys } {
+    let none = Mapped { at: s.tmp_at, len: 0 }
+    let path: [u8; 600] = [0; 600]
+    let _ = path_in(s, name, mut path)
+    let fd = sys.open(path, 0)
+    if fd < 0 { return none }
+    let size = sys.about(path).size
+    let at = sys.Sys.map(0, size, 1, 2, fd, 0)
+    let _ = sys.Sys.close(fd)
+    if size == 0 || at > 0xfffffffffffff000 { none } else { Mapped { at, len: size } }
+}
+
+
+/// The program proper. The slices are the command line and environment, then working space.
+@export("vein_body")
+pub fn body(args: [u8], mut state: [u8], mut input: [u8], mut out: [u8], mut tmp: [u8], tmp_at: u64, out_at: u64, mut rank: [u64], first_env: u64, env: u64) -> i32 {
+    provide { sys.Sys } {
+        let s = new_session()
+        s.env = env
+        s.tmp_at = tmp_at
+        s.out_at = out_at
+        let first = std.bytes.find_byte(args, 0, args.len(), 0) + 1
+        s.quiet = first < first_env && args[first..std.num.min(first + 10, args.len())].eq("--prepare\0")
+        if first < first_env && !s.quiet {
+            let _ = sys.Sys.write(1, VERSION)
+            return if veinkit.same(args[first..std.num.min(first + 2, args.len())], "--") { 0 } else { 2 }
+        }
+        // Never so. It only keeps the compiler from dropping the start of the program, which nothing in Blood calls.
+        if env == 0 { return start.begin(0, 0, 0) }
+        let display = s.read_env(args, first_env)
+        let shows = args[display.from..display.to]
+        let .Some((a, b)) = x11.display_number(shows) else {
+            sys.complain("DISPLAY doesn't name a local X server")
+            return 1
+        }
+        let number = shows[a..b]
+        s.fd = sys.Sys.socket(1, 0x80001, 0)
+        // Give our end of the connection a name. Only one program can hold it, and the system frees it whatever happens.
+        let lock: [u8; 24] = [0; 24]
+        lock[0] = 1
+        let end = veinkit.put(mut lock, 3, if s.quiet { "vein-preparing" } else { "vein-launcher-" })
+        end = veinkit.put(mut lock, end, number)
+        if sys.Sys.bind(s.fd, lock, end.to_u32()) != 0 {
+            if !s.quiet { sys.complain("already running") }
+            return 1
+        }
+        if !s.connect(args, number, mut input) {
+            sys.complain("can't connect to the X server")
+            return 1
+        }
+        let path: [u8; 600] = [0; 600]
+        // The picture is in the cache folder, or in the session's own when that couldn't be written.
+        let fd: i32 = -1
+        for fallback in [false, true] {
+            if fd >= 0 || !s.set_base(args, fallback) { continue }
+            let _ = path_in(s, "vein/first\0", mut path)
+            fd = sys.open(path, 0)
+        }
+        let have: u64 = 0
+        if fd >= 0 {
+            let n = sys.Sys.read(fd, mut state[0..4096])
+            have = std.num.max(n, 0).to_u64()
+            if have == 4096 {
+                let need = std.num.min(veinkit.u32_at(state, 16).to_u64(), STATE / 2)
+                if need > have { have += sys.read_all(fd, mut state[have..need]) }
+            }
+        } else { let _ = s.set_base(args, false) }
+        if !s.logged_in(mut input) {
+            sys.complain("the X server refused the login, or isn't in 24-bit colour")
+            return 1
+        }
+        let right = false
+        let sent = if !s.quiet && screen.suits(s, state[0..have]) { s.send_saved(fd, state[0..have], mut input, mut out, mut rank) } else { 0 }
+        if sent == DAMAGED { return s.start_over(mut tmp) }
+        if sent == 1 {
+            screen.adopt(mut s, state[0..have])
+            // The window is up. Now see whether it was right.
+            right = still_true(s, args, state[0..have])
+        } else if !s.quiet {
+            s.watch_focus(mut out)
+            s.grab_keyboard(mut out)
+            s.flush(out)
+        }
+        s.head_ok = have >= screen.HEAD && screen.suits(s, state[0..have])
+        s.saved = if right { fd } else { -1 }
+        // Whatever has to be made again goes to the cache folder, if that works by now.
+        if !right { let _ = s.set_base(args, false) }
+        s.live(args, mut state, mut input, mut out, mut tmp, mut rank, right)
+    }
+}
+
+/// Deletes the saved picture and runs vein again in this one's place.
+priv fn Session.start_over(s: Session, mut tmp: [u8]) -> i32 needs { sys.Sys } {
+    let path: [u8; 600] = [0; 600]
+    let _ = path_in(s, "vein/first\0", mut path)
+    let list = s.pointers("vein\0", mut tmp)
+    // If it can't be deleted, going on would only go round in circles.
+    if sys.Sys.unlink(path) == 0 { let _ = sys.Sys.exec("/proc/self/exe\0", list, s.env) }
+    sys.complain("the saved picture is damaged")
+    1
+}
+
+/// Whether nothing a saved opening depends on has changed.
+priv fn still_true(s: Session, args: [u8], d: [u8]) -> bool needs { sys.Sys } {
+    let path: [u8; 600] = [0; 600]
+    history_path(s, args, mut path)
+    let from = veinkit.u32_at(d, 72).to_u64()
+    veinkit.u64_at(d, 40) == s.env_hash && veinkit.u64_at(d, 56) > sys.now() &&
+        sys.about(path).modified_ns == veinkit.u64_at(d, 64) && list.unchanged(d[from..from + veinkit.u32_at(d, 76).to_u64()])
+}
+
+/// Makes room for pictures of the monitor in the session, shared with `vein-theme`.
+priv fn Session.make_canvas(mut s: Session, mut tmp: [u8]) -> bool needs { sys.Sys } {
+    let want = s.aw.to_u64() * s.ah.to_u64() * 4
+    if want == 0 { return false }
+    if s.memory >= 0 && want == s.canvas_len { return true }
+    s.canvas_len = want
+    s.memory = sys.Sys.memory_file("vein\0", 1)
+    if s.memory < 0 || sys.Sys.resize(s.memory, (want * 2).to_i64()) != 0 { return false }
+    s.canvas_at = sys.Sys.map(0, want * 2, 3, 1, s.memory, 0)
+    s.canvas_at <= 0xfffffffffffff000
+}
+
+/// Starts `vein-theme` and, when `learn`, finds out about the theme.
+priv fn Session.consult(mut s: Session, mut state: [u8], mut input: [u8], mut out: [u8], mut tmp: [u8], learn: bool) -> bool needs { sys.Sys } {
+    if learn || s.aw == 0 { s.find_monitor(mut out, mut input) }
+    if !s.make_canvas(mut tmp) { return false }
+    s.seen = s.start_painter(mut tmp)
+    if s.seen.kind != 1 { return false }
+    if learn {
+        s.learn_files(mut state, mut tmp)
+        s.learn_keys(mut state, mut tmp)
+        s.simple = s.learn_look(mut state, mut tmp)
+        s.learned = true
+        s.checked = false
+        s.until = sys.now() + screen.TRUST_SECONDS
+    }
+    true
+}
+
+/// Runs the session, fetching what [[work]] asks for.
+priv fn Session.live(mut s: Session, args: [u8], mut state: [u8], mut input: [u8], mut out: [u8], mut tmp: [u8], mut rank: [u64], right: bool) -> i32 needs { sys.Sys } {
+    let index = Mapped { at: s.tmp_at, len: 0 }
+    let letters = index
+    // An elaborate theme's helper takes a moment to start, so do that before the first key.
+    let todo = if right && s.simple { 0 } else { LOAD }
+    let bake = !right
+    let made = false
+    loop {
+        if todo == LOAD {
+            if s.saved >= 0 {
+                // The next picture takes about this much room. Getting it at once beats running into it page by page.
+                if s.simple { let _ = sys.Sys.advise(s.out_at, 65536, 23) }
+                // One call gets both.
+                let first = veinkit.u32_at(state, 16).to_u64() + veinkit.u32_at(state, 20).to_u64()
+                let (a, b) = (veinkit.u32_at(state, 112).to_u64(), veinkit.u32_at(state, 116).to_u64())
+                let at = sys.Sys.map(0, first + a + b, 1, 2, s.saved, 0)
+                if at > 0xfffffffffffff000 { return 1 }
+                index = Mapped { at: at + first, len: a }
+                letters = Mapped { at: at + first + a, len: b }
+            } else {
+                index = s.map("vein/apps\0")
+                letters = s.map("vein/letters\0")
+            }
+            if right && !s.simple && s.painter < 0 {
+                if !s.many {
+                    s.ax = short32(state, 96)
+                    s.ay = short32(state, 100)
+                    s.aw = short32(state, 104)
+                    s.ah = short32(state, 108)
+                }
+                if !s.consult(mut state, mut input, mut out, mut tmp, false) {
+                    sys.complain("can't run vein-theme, which draws this theme")
+                    return 1
+                }
+            }
+        }
+        if todo == REINDEX {
+            let ok = s.reindex(mut tmp)
+            // New apps can bring new icons, so what `vein-theme` remembers of those is out of date too.
+            let icons: [u8; 600] = [0; 600]
+            let _ = path_in(s, "vein/icons\0", mut icons)
+            let _ = sys.Sys.unlink(icons)
+            index = s.map("vein/apps\0")
+            // Nothing there although it ran: the cache folder can't be written, so use the session's own.
+            if (!ok || index.len == 0) && !made && s.set_base(args, true) {
+                let _ = s.reindex(mut tmp)
+                index = s.map("vein/apps\0")
+                letters = s.map("vein/letters\0")
+            }
+            if index.len == 0 { return 1 }
+            made = true
+            bake = true
+        }
+        if todo == THEME {
+            if !s.consult(mut state, mut input, mut out, mut tmp, true) {
+                sys.complain("can't run vein-theme, which reads the theme")
+                return 1
+            }
+            if s.simple && sys.Sys.letters(mut s, letters.at, letters.len, mut tmp) == 0 { s.simple = false }
+            letters = s.map("vein/letters\0")
+            bake = true
+        }
+        if todo == LETTERS {
+            if s.aw == 0 { s.find_monitor(mut out, mut input) }
+            s.letters_work = s.make_canvas(mut tmp) && sys.Sys.letters(mut s, letters.at, letters.len, mut tmp) != 0 && s.letters_tries < 4
+            s.letters_tries += 1
+            s.missing_len = 0
+            letters = s.map("vein/letters\0")
+            bake = true
+        }
+        let mode: u64 = if bake { if made { 2 } else { 1 } } else { 0 }
+        todo = sys.Sys.work(mut s, args, mut state, mut input, mut out, mut tmp, mut rank, index.at, index.len, letters.at, letters.len, s.canvas_at, s.canvas_len * 2, mode)
+        bake = false
+        if todo == LOAD && mode != 0 { todo = REINDEX }
+        if todo == DAMAGED { return s.start_over(mut tmp) }
+        if todo == QUIT { return 0 }
+        if todo == FAILED || todo == 0 { return 1 }
+    }
+}

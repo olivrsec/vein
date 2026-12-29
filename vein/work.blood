@@ -1,0 +1,675 @@
+/// The launcher in use: reads events, keeps the screen up to date, and starts apps.
+namespace vein
+
+/// Where the id of an app waiting to be launched is in `tmp`.
+const PENDING: u64 = 60000
+
+/// What to do after an event.
+@derive(Copy, Eq)
+priv enum Next { Stay, Redraw, Leave(i32) }
+
+/// Runs until something is needed that only [[body]] can fetch. `index` and `letters` are empty at first. `mode` 1 means the picture may be
+/// out of date; 2 that the index has just been made as well.
+@export("vein_work")
+pub fn work(mut s: Session, args: [u8], mut state: [u8], mut input: [u8], mut out: [u8], mut tmp: [u8], mut rank: [u64], index: [u8], letters: [u8], mut canvas: [u8], mode: u64) -> i32 {
+    provide { sys.Sys } {
+        if mode != 0 {
+            let why = s.refresh(args, mut state, mut input, mut out, mut tmp, mut rank, index, letters, mut canvas, mode == 2)
+            if why != 0 { return why }
+        } else if index.len() != 0 {
+            if !screen.adopt_lines(mut s, state) { return DAMAGED }
+            s.search(state, mut rank, index)
+            if !s.simple && s.seen.kind == 1 {
+                // The window shows the same picture already, unless something about the look depends on more than files.
+                if s.seen.x == s.wx && s.seen.y == s.wy && s.seen.w == s.wide && s.seen.h == s.tall { s.keep_picture(mut canvas) } else {
+                    s.present(s.seen, mut out, mut canvas, true)
+                }
+            }
+        }
+        let ready = index.len() != 0
+        if s.pending != 0 && ready {
+            let id = s.pending
+            s.pending = 0
+            if list.find_id(index, tmp[PENDING..PENDING + id]) is .Some(app) {
+                let next = s.launch(app, args, mut state, mut out, mut tmp, mut rank, index, letters, false)
+                if next is .Leave(code) { return code }
+            }
+            if !s.redraw(mut out, mut tmp, rank, index, letters, mut canvas) { return FAILED }
+        }
+        loop {
+            let redraw = false
+            let uncovered = false
+            let regrab = false
+            loop {
+                let size = s.packet(input, s.in_from)
+                if size == 0 { break }
+                let at = s.in_from
+                let kind = input[at] & 127
+                if kind == x11.KEY_PRESS && s.keys_at == 0 {
+                    // Typed before the server got to our question about the keyboard; its answer is on the way.
+                    if !s.prove(out, mut input) { return if s.unproven { DAMAGED } else { FAILED } }
+                    continue
+                }
+                let next: Next = .Stay
+                if kind == 0 {
+                    if s.unproven { return DAMAGED }
+                } else if kind == 1 {
+                    let seq = veinkit.u16_at(input, at + 2)
+                    if seq == s.grab_seq & 0xffff { s.holding = input[at + 1] == 0 }
+                    if seq == s.keymap_seq & 0xffff && s.keys_at == 0 { s.take_keys(input, at) }
+                } else if kind == x11.KEY_PRESS {
+                    let mods = veinkit.u16_at(input, at + 28).to_u16()
+                    let sym = keys.lookup(input[s.keys_at..s.keys_at + s.keys_len], s.min_key, s.keys_per, input[at + 1].to_u64(), mods)
+                    let dead = s.dead
+                    let a = keys.action(sym, mods, mut dead, state[s.bound_at..s.bound_at + s.bound_len])
+                    if a == .Cancel { return s.leave(args, mut state, mut out, mut tmp, mut rank, index, letters) }
+                    if !ready && a != .Nothing { return LOAD }
+                    s.dead = dead
+                    if a == .PasteClipboard || a == .PastePrimary { s.ask_paste(a == .PastePrimary, mut out, mut input, veinkit.u32_at(input, at + 4)) }
+                    next = s.press(a, args, mut state, mut out, mut tmp, mut rank, index, letters)
+                } else if kind == x11.BUTTON_PRESS {
+                    if !ready { return LOAD }
+                    next = s.click(input[at..at + 32], args, mut state, mut out, mut tmp, mut rank, index, letters)
+                } else if kind == x11.EXPOSE {
+                    // Reports from before the last full drawing are about areas since drawn.
+                    if ((veinkit.u16_at(input, at + 2) + 65536 - (s.drawn & 0xffff)) & 0xffff) < 32768 && !uncovered {
+                        if !ready { return LOAD }
+                        uncovered = true
+                    }
+                } else if kind == x11.FOCUS_IN || kind == x11.FOCUS_OUT {
+                    // Mode 2: some program's hold on the keyboard ended.
+                    if input[at + 8] == 2 && !s.holding { regrab = true }
+                } else if kind == x11.SELECTION_NOTIFY {
+                    if ready && veinkit.u32_at(input, at + 20) != 0 && s.paste(mut out, mut input) {
+                        s.message_len = 0
+                        if s.simple { s.refilter(state, mut rank, index) } else { s.send_text(mut tmp) }
+                        next = .Redraw
+                    }
+                } else if kind == x11.MAPPING_NOTIFY && input[at + 4] == 1 && s.keys_at != 0 {
+                    let seq = s.query_keymap(mut out)
+                    let r = s.reply(out, mut input, seq)
+                    if r != x11.NONE && s.packet(input, r) == s.keys_len + 32 { for i in 0..s.keys_len { input[s.keys_at + i] = input[r + 32 + i] } }
+                }
+                if next is .Leave(code) { return if code == QUIT { s.leave(args, mut state, mut out, mut tmp, mut rank, index, letters) } else { code } }
+                if next == .Redraw { redraw = true }
+                // Waiting for answers above can have moved the queue, but this packet is still its first.
+                s.in_from += s.packet(input, s.in_from)
+            }
+            if redraw {
+                s.caret_on = true
+                s.blinks = screen.BLINKS
+                if !s.redraw(mut out, mut tmp, rank, index, letters, mut canvas) { return FAILED }
+            }
+            if uncovered {
+                if s.simple { screen.paint(mut s, mut out, mut tmp[0..COVER], rank, index, letters) } else { s.present(s.seen, mut out, mut canvas, true) }
+            }
+            if s.missing_len != 0 && s.letters_work {
+                s.flush(out)
+                return LETTERS
+            }
+            if regrab { s.grab_keyboard(mut out) }
+            s.flush(out)
+            let code = s.wait(state, mut input, mut out, mut tmp, letters, mut canvas)
+            if code != 0 { return code }
+        }
+        QUIT
+    }
+}
+
+/// Waits for the server to say something, doing whatever falls due meanwhile. Answers 0, or a reason to stop.
+priv fn Session.wait(mut s: Session, state: [u8], mut input: [u8], mut out: [u8], mut tmp: [u8], letters: [u8], mut canvas: [u8]) -> i32 needs { sys.Sys } {
+    // By now the answers to an opening have usually come, so look before getting ready to wait. (Sleeping a little to let
+    // them all gather first costs more than it saves: the processor's caches go cold.)
+    if s.unproven && s.take(mut input, 0x40) > 0 { return 0 }
+    loop {
+        s.be_patient(if s.unproven { PROOF_MS } else if !s.holding { GRAB_MS } else if s.blinks != 0 { BLINK_MS } else { 0 })
+        let n = s.take(mut input, 0)
+        if n > 0 { return 0 }
+        if n == 0 {
+            if s.unproven { return DAMAGED }
+            sys.complain("the X server closed the connection")
+            return FAILED
+        }
+        if s.unproven { return DAMAGED }
+        if !s.holding {
+            s.tries += 1
+            if s.tries == GRAB_TRIES {
+                sys.complain("another program is holding the keyboard")
+                return FAILED
+            }
+            s.grab_keyboard(mut out)
+        } else {
+            s.caret_on = !s.caret_on
+            if s.caret_on { s.blinks -= 1 }
+            if !s.simple {
+                if s.painter < 0 { return LOAD }
+                s.seen = s.ask(mut tmp, theme.CARET, if s.caret_on { 1 } else { 0 }, 0, 0, "")
+                s.present(s.seen, mut out, mut canvas, false)
+            } else if s.field.len == 0 && veinkit.u32_at(state, 140) != 0 && s.message_len == 0 { s.blink(state, mut out) } else if letters.len() == 0 { return LOAD } else { screen.put_bar(mut s, mut out, mut tmp[0..COVER], letters, false) }
+        }
+        s.flush(out)
+    }
+}
+
+/// Shows or hides the caret of an empty search box, with the requests prepared for it.
+priv fn Session.blink(mut s: Session, state: [u8], mut out: [u8]) {
+    if s.caret_on {
+        let _ = veinkit.put(mut out, 0, state[screen.CARET_ON..screen.CARET_ON + screen.CARET_ON_SIZE])
+        s.queued = screen.CARET_ON_SIZE
+        s.fill = veinkit.u32_at(state, screen.CARET_ON + 12).to_u64()
+        s.seq += 2
+    } else {
+        let _ = veinkit.put(mut out, 0, state[screen.CARET_OFF..screen.CARET_OFF + veinkit.u32_at(state, 140).to_u64()])
+        s.queued = veinkit.u32_at(state, 140).to_u64()
+        s.seq += 1
+    }
+    let _ = x11.adopt(mut out[0..s.queued], s.root, s.window, s.gc, 0, 0)
+    // Not a look any line has, so the next real drawing notices the caret is off.
+    s.lines[1].hash = s.lines[1].hash ^ 1
+}
+
+/// Notes where the server's keyboard table is and keeps that part of the queue from being reused.
+priv fn Session.take_keys(mut s: Session, input: [u8], at: u64) {
+    s.keys_at = at + 32
+    s.keys_len = s.packet(input, at) - 32
+    s.keys_per = input[at + 1].to_u64()
+    s.in_base = at + 32 + s.keys_len
+    // The last answer to an opening: all of it was fine.
+    s.unproven = false
+}
+
+/// Waits for the last answer to an opening. False when it doesn't come, or when anything in the opening was refused.
+priv fn Session.prove(mut s: Session, out: [u8], mut input: [u8]) -> bool needs { sys.Sys } {
+    let r = s.reply(out, mut input, s.keymap_seq)
+    if r == x11.NONE { return false }
+    let at = s.in_from
+    while at < r {
+        if input[at] == 0 { return false }
+        at += std.num.max(s.packet(input, at), 32)
+    }
+    s.take_keys(input, r)
+    true
+}
+
+/// Makes the picture again from the theme, the index and the history, and shows it.
+priv fn Session.refresh(mut s: Session, args: [u8], mut state: [u8], mut input: [u8], mut out: [u8], mut tmp: [u8], mut rank: [u64], index: [u8], letters: [u8], mut canvas: [u8], made: bool) -> i32 needs { sys.Sys } {
+    if s.unproven && !s.prove(out, mut input) { return DAMAGED }
+    if !list.usable(index) { return if made { FAILED } else { REINDEX } }
+    if !made && (list.hash(index) != s.env_hash || list.serial(index) / 1_000_000_000 + 86400 < sys.now() || !list.unchanged(list.stamps(index))) { return REINDEX }
+    if !s.learned {
+        // The theme is known already when nothing about it has changed since the picture was saved.
+        if !s.head_ok || !s.recall(mut state) || (s.simple && !glyphs.usable(letters)) || !s.simple { return THEME }
+    }
+    let (ns, _) = s.arrange(args, mut state, mut tmp, index)
+    let was = s.shown
+    if s.aw == 0 { s.find_monitor(mut out, mut input) }
+    let before = s.seq
+    let t = screen.fresh(s)
+    if s.simple {
+        screen.compose(mut t, state, mut out, mut tmp[0..COVER], mut rank, index, letters)
+        // Vein's own drawing is only for themes where it can't be told from rofi's.
+        if s.painter >= 0 && (t.missing_len == 0 || !s.letters_work) && !s.checked {
+            s.checked = true
+            if !theme.proven(t, mut s, state, mut out, mut tmp, mut rank, index, letters, mut canvas) { s.simple = false }
+            if s.missing_len != 0 && s.letters_work {
+                s.checked = false
+                return LETTERS
+            }
+            // The checks used up `out`.
+            t = screen.fresh(s)
+            if s.simple { screen.compose(mut t, state, mut out, mut tmp[0..COVER], mut rank, index, letters) }
+        }
+    }
+    if !s.simple {
+        s.seen = s.ask(mut tmp, theme.TEXT, 0, 0, 0, "")
+        if s.seen.kind != 1 {
+            sys.complain("vein-theme stopped")
+            return FAILED
+        }
+        theme.compose(mut t, s.seen, mut out, mut canvas)
+    }
+    let made_of = s
+    made_of.seq = before
+    screen.save(mut made_of, t, before, mut state, out, mut tmp[0..COVER], index, letters, ns, s.until)
+    s.missing = t.missing
+    s.missing_len = t.missing_len
+    // Once the comparison is done it isn't needed any more. It can't be done while letters are missing.
+    if s.simple && s.checked { s.stop_painter() }
+    if s.quiet { return QUIT }
+    if was && t.argb == s.argb {
+        // The window is there already: only draw what it should show. The saved opening isn't sent, so its requests don't count.
+        if s.missing_len != 0 && s.letters_work && s.simple { return LETTERS }
+        s.queued = 0
+        s.fill = screen.NO_FILL
+        s.refilter(state, mut rank, index)
+        if s.simple {
+            s.wide = s.look.width.to_u64()
+            let (x, y) = screen.corner(s, screen.tall_now(s))
+            s.wx = x
+            s.wy = y
+            s.place(mut out, x, y, s.wide, screen.tall_now(s))
+            screen.paint(mut s, mut out, mut tmp[0..COVER], rank, index, letters)
+        } else {
+            s.send_text(mut tmp)
+            if s.seen.kind != 1 { return FAILED }
+            s.present(s.seen, mut out, mut canvas, true)
+        }
+        s.flush(out)
+        return 0
+    }
+    if was {
+        // Something else is on screen. Start over with a new window: this happens after a change, not on every start. What's
+        // composed counts on being sent first, so these requests go by themselves, and its answers shift along.
+        let queued = t.queued
+        let few: [u8; 64] = [0; 64]
+        s.queued = 0
+        let from = s.seq
+        s.destroy(mut few)
+        s.flush(few)
+        t.seq += s.seq - from
+        t.grab_seq += s.seq - from
+        t.keymap_seq += s.seq - from
+        t.drawn += s.seq - from
+        t.queued = queued
+    }
+    t.flush(out)
+    // The keyboard table comes again; keep the one there is until then.
+    if s.keys_at != 0 { t.keymap_seq = 0 }
+    t.shown = true
+    t.blinks = screen.BLINKS
+    t.missing = s.missing
+    t.missing_len = s.missing_len
+    t.painter = s.painter
+    t.painter_pid = s.painter_pid
+    t.simple = s.simple
+    t.checked = s.checked
+    t.seen = s.seen
+    t.selected_len = s.selected_len
+    t.field = s.field
+    t.selected = s.selected
+    t.pending = s.pending
+    t.holding = s.holding
+    s = t
+    if s.missing_len != 0 && s.letters_work && s.simple { return LETTERS }
+    s.refilter(state, mut rank, index)
+    if s.field.len != 0 || s.selected != 0 { if !s.redraw(mut out, mut tmp, rank, index, letters, mut canvas) { return FAILED } }
+    0
+}
+
+/// Takes what the saved picture knows of the theme. False when a file of the theme has changed since, or enough time has passed.
+priv fn Session.recall(mut s: Session, mut state: [u8]) -> bool needs { sys.Sys } {
+    let all = veinkit.u32_at(state, 76).to_u64()
+    let mine = veinkit.u32_at(state, 120).to_u64()
+    let from = veinkit.u32_at(state, 72).to_u64() + all - mine
+    s.simple = state[33] != 0
+    s.until = veinkit.u64_at(state, 56)
+    if mine == 0 || mine > LOOK_NUMBERS - THEME_STAMPS || s.until < sys.now() || veinkit.u64_at(state, 40) != s.env_hash || !list.unchanged(state[from..from + mine]) { return false }
+    if !screen.adopt_lines(mut s, state) { return false }
+    std.slice.copy_within(mut state, THEME_STAMPS, from, mine)
+    std.slice.copy_within(mut state, LOOK_NUMBERS, screen.LOOK_AT, look.NUMBERS)
+    s.bound_len = state[35].to_u64() * 8
+    std.slice.copy_within(mut state, BOUND_KEYS, veinkit.u32_at(state, 80).to_u64() + veinkit.u32_at(state, 36).to_u64() * 2, s.bound_len)
+    s.bound_at = BOUND_KEYS
+    s.themes_len = mine
+    s.learned = true
+    s.checked = true
+    s.wide = s.look.width.to_u64()
+    true
+}
+
+/// Reads the history into `tmp` and works out the display order. Answers when the history was modified and its length.
+priv fn Session.arrange(mut s: Session, args: [u8], mut state: [u8], mut tmp: [u8], index: [u8]) -> (u64, u64) needs { sys.Sys } {
+    let path: [u8; 600] = [0; 600]
+    history_path(s, args, mut path)
+    let ns = sys.about(path).modified_ns
+    let size = sys.read_file(path, mut tmp[HISTORY..HISTORY + 16384])
+    s.order_at = STATE / 2
+    s.order_len = list.arrange(index, tmp[HISTORY..HISTORY + size], mut state[STATE / 2..STATE / 4 * 3])
+    (ns, size)
+}
+const HISTORY: u64 = 20000
+
+/// Finds what matches the search.
+priv fn Session.search(mut s: Session, state: [u8], mut rank: [u64], index: [u8]) {
+    s.found = list.filter(index, state[s.order_at..s.order_at + s.order_len * 2], fuzzy.Query.of(s.field.view_of()), mut rank)
+}
+
+/// Searches again, keeping the highlighted position while it still exists. When nothing is found it's kept too, for the next search, as in rofi.
+priv fn Session.refilter(mut s: Session, state: [u8], mut rank: [u64], index: [u8]) {
+    s.search(state, mut rank, index)
+    if s.found != 0 { s.selected = std.num.min(s.selected, s.found - 1) }
+}
+
+/// Brings the screen up to date. False when the helper that draws the theme is gone.
+priv fn Session.redraw(mut s: Session, mut out: [u8], mut tmp: [u8], rank: [u64], index: [u8], letters: [u8], mut canvas: [u8]) -> bool needs { sys.Sys } {
+    if s.simple { screen.update(mut s, mut out, mut tmp[0..COVER], rank, index, letters) } else {
+        if s.message_len != 0 {
+            let m = s.message
+            s.seen = s.ask(mut tmp, theme.SAY, 0, 0, 0, m[0..s.message_len])
+        }
+        if s.seen.kind != 1 {
+            sys.complain("vein-theme stopped")
+            return false
+        }
+        s.present(s.seen, mut out, mut canvas, false)
+    }
+    s.flush(out)
+    true
+}
+
+/// Closes, after bringing the saved picture up to date if this session changed the list. The server cleans up
+/// after a closed connection by itself.
+priv fn Session.leave(mut s: Session, args: [u8], mut state: [u8], mut out: [u8], mut tmp: [u8], mut rank: [u64], index: [u8], letters: [u8]) -> i32 needs { sys.Sys } {
+    if s.rebake && index.len() != 0 { if s.simple { s.bake(args, mut state, mut out, mut tmp, mut rank, index, letters) } else { s.prepare_later() } }
+    QUIT
+}
+
+/// Saves a new opening picture of a simple theme, for a list that has changed.
+priv fn Session.bake(mut s: Session, args: [u8], mut state: [u8], mut out: [u8], mut tmp: [u8], mut rank: [u64], index: [u8], letters: [u8]) needs { sys.Sys } {
+    if !s.learned && !s.recall(mut state) { return }
+    let (ns, _) = s.arrange(args, mut state, mut tmp, index)
+    let t = screen.fresh(s)
+    screen.compose(mut t, state, mut out, mut tmp[0..COVER], mut rank, index, letters)
+    screen.save(mut s, t, s.seq, mut state, out, mut tmp[0..COVER], index, letters, ns, s.until)
+}
+
+priv fn Session.press(mut s: Session, a: keys.Action, args: [u8], mut state: [u8], mut out: [u8], mut tmp: [u8], mut rank: [u64], index: [u8], letters: [u8]) -> Next needs { sys.Sys } {
+    let had_message = s.message_len != 0
+    s.message_len = 0
+    let n = s.found
+    let last = if n == 0 { 0 } else { n - 1 }
+    if !s.simple { return s.press_theme(a, had_message, args, mut state, mut out, mut tmp, mut rank, index, letters) }
+    let page = s.look.rows.to_u64()
+    let app = if s.selected < n { rank[s.selected] & 0xffff } else { x11.NONE }
+    // With nothing listed there's nowhere to go.
+    if n == 0 && (a == .Up || a == .Down || a == .Next || a == .Previous || a == .PageUp || a == .PageDown || a == .First || a == .Last || a == .RowLeft || a == .RowRight) {
+        return if had_message { .Redraw } else { .Stay }
+    }
+    match a {
+        .Nothing | .PasteClipboard | .PastePrimary => return if had_message { .Redraw } else { .Stay },
+        .Cancel => return .Leave(QUIT),
+        .Accept => return if app == x11.NONE { .Stay } else { s.launch(app, args, mut state, mut out, mut tmp, mut rank, index, letters, true) },
+        .RunTyped => {
+            let words: [u8; 1100] = [0; 1100]
+            let .Some(size) = veinkit.split(s.field.view_of(), mut words) else { return .Stay }
+            if size == 0 { return .Stay }
+            return s.run(words[0..size], "", args, mut tmp)
+        }
+        .Up | .Previous => s.selected = if s.selected == 0 { last } else { s.selected - 1 },
+        .Down | .Next => s.selected = if s.selected >= last { 0 } else { s.selected + 1 },
+        .PageUp => s.selected = if s.selected < page { 0 } else { s.selected - page },
+        .PageDown => s.selected = std.num.min(s.selected + page, last),
+        .First => s.selected = 0,
+        .Last => s.selected = last,
+        .Forget => if app != x11.NONE { s.forget(app, args, mut state, mut tmp, mut rank, index) },
+        .UseSelected => if app != x11.NONE {
+            s.field.clear()
+            s.field.insert(list.part(index, app, veinkit.NAME))
+            s.refilter(state, mut rank, index)
+        },
+        .RowLeft => if s.selected >= page { s.selected -= page },
+        // At the end of the text, the arrows turn pages instead.
+        .CaretLeft if s.field.caret == 0 => if s.selected >= page { s.selected -= page },
+        .RowRight | .CaretRight if a == .RowRight || s.field.caret == s.field.len => {
+            if s.selected + page < n { s.selected += page } else if n > 0 {
+                let tall = std.num.min(page, n)
+                if s.selected / tall != n / tall { s.selected = last }
+            }
+        }
+        _ => {
+            let old = s.field
+            s.field.edit(a)
+            if !veinkit.same(old.view_of(), s.field.view_of()) { s.refilter(state, mut rank, index) }
+        }
+    }
+    .Redraw
+}
+
+/// The same with a theme the helper draws: it's rofi's own code that moves the selection and finds matches.
+priv fn Session.press_theme(mut s: Session, a: keys.Action, had_message: bool, args: [u8], mut state: [u8], mut out: [u8], mut tmp: [u8], mut rank: [u64], index: [u8], letters: [u8]) -> Next needs { sys.Sys } {
+    if had_message { let _ = s.ask(mut tmp, theme.SAY, 0, 0, 0, "") }
+    let app = list.find_id(index, tmp[theme.SELECTED_AT..theme.SELECTED_AT + s.selected_len]) ?? x11.NONE
+    let move_by: i32 = match a {
+        .Up => theme.UP,
+        .Down => theme.DOWN,
+        .Next => theme.NEXT,
+        .Previous => theme.PREVIOUS,
+        .RowLeft => theme.LEFT,
+        .RowRight => theme.RIGHT,
+        .PageUp => theme.PAGE_UP,
+        .PageDown => theme.PAGE_DOWN,
+        .First => theme.FIRST,
+        .Last => theme.LAST,
+        .CaretLeft if s.field.caret == 0 => theme.LEFT,
+        .CaretRight if s.field.caret == s.field.len => theme.RIGHT,
+        _ => 0,
+    }
+    if move_by != 0 {
+        s.seen = s.ask(mut tmp, theme.ACTION, move_by, 0, 0, "")
+        return .Redraw
+    }
+    match a {
+        .Nothing | .PasteClipboard | .PastePrimary => if !had_message { return .Stay },
+        .Cancel => return .Leave(QUIT),
+        .Accept => return if app == x11.NONE { .Stay } else { s.launch(app, args, mut state, mut out, mut tmp, mut rank, index, letters, true) },
+        .RunTyped => {
+            let words: [u8; 1100] = [0; 1100]
+            let .Some(size) = veinkit.split(s.field.view_of(), mut words) else { return .Stay }
+            if size == 0 { return .Stay }
+            return s.run(words[0..size], "", args, mut tmp)
+        }
+        .Forget => if app != x11.NONE { s.forget(app, args, mut state, mut tmp, mut rank, index) },
+        .UseSelected => if app != x11.NONE {
+            s.field.clear()
+            s.field.insert(list.part(index, app, veinkit.NAME))
+        },
+        _ => s.field.edit(a),
+    }
+    s.send_text(mut tmp)
+    .Redraw
+}
+
+/// Tells the helper what the search box holds.
+priv fn Session.send_text(mut s: Session, mut tmp: [u8]) needs { sys.Sys } {
+    let before: i32 = 0
+    let f = s.field
+    for i in 0..f.caret { if f.text[i] & 0xc0 != 0x80 { before += 1 } }
+    s.seen = s.ask(mut tmp, theme.TEXT, before, 0, 0, f.view_of())
+}
+
+/// Takes an app out of the history, and out of the list until the next start.
+priv fn Session.forget(mut s: Session, app: u64, args: [u8], mut state: [u8], mut tmp: [u8], mut rank: [u64], index: [u8]) needs { sys.Sys } {
+    let path: [u8; 600] = [0; 600]
+    history_path(s, args, mut path)
+    let id = list.part(index, app, veinkit.ID)
+    let size = sys.read_file(path, mut tmp[HISTORY..HISTORY + 16384])
+    let old: [u8; 4096] = [0; 4096]
+    let have = std.num.min(size, 4096)
+    let _ = veinkit.put(mut old, 0, tmp[HISTORY..HISTORY + have])
+    if !list.in_history(old[0..have], id) { return }
+    let n = list.write_history(old[0..have], id, true, mut tmp[HISTORY..HISTORY + 16384])
+    if !sys.save(path, tmp[HISTORY..HISTORY + n], "", "", "") { sys.complain("could not save the launch history") }
+    s.rebake = true
+    let to: u64 = 0
+    for i in 0..s.order_len {
+        let x = veinkit.u16_at(state, s.order_at + i * 2)
+        if x != app {
+            veinkit.put16(mut state, s.order_at + to * 2, x)
+            to += 1
+        }
+    }
+    s.order_len = to
+    s.refilter(state, mut rank, index)
+}
+
+/// Starts an app from the index and counts the launch.
+priv fn Session.launch(mut s: Session, app: u64, args: [u8], mut state: [u8], mut out: [u8], mut tmp: [u8], mut rank: [u64], index: [u8], letters: [u8], check: bool) -> Next needs { sys.Sys } {
+    let id = list.part(index, app, veinkit.ID)
+    // Its file can have been edited since the index was made. Never start what it used to say.
+    if check && sys.about(list.part(index, app, veinkit.FILE)).modified_ns != list.stamp(index, app) {
+        let _ = veinkit.put(mut tmp, PENDING, id)
+        s.pending = id.len()
+        return .Leave(REINDEX)
+    }
+    let words = list.part(index, app, veinkit.WORDS)
+    if words.len() == 0 {
+        s.say("This app's command line is broken", "")
+        return .Redraw
+    }
+    let full: [u8; 1100] = [0; 1100]
+    if !s.which(words, args, mut full) { return .Redraw }
+
+    let path: [u8; 600] = [0; 600]
+    history_path(s, args, mut path)
+    let size = sys.read_file(path, mut tmp[HISTORY..HISTORY + 16384])
+    let to = HISTORY + 16384
+    let old: [u8; 4096] = [0; 4096]
+    let have = std.num.min(size, 4096)
+    let _ = veinkit.put(mut old, 0, tmp[HISTORY..HISTORY + have])
+    let n = list.write_history(old[0..have], id, false, mut tmp[to..to + 16384])
+    if !sys.save(path, tmp[to..to + n], "", "", "") { sys.complain("could not save the launch history") }
+    // If the order is the same, the saved picture still is too: just note that this history was seen.
+    let copy = s
+    let new = list.arrange(index, tmp[to..to + n], mut state[STATE / 4 * 3..STATE])
+    let same = new == s.order_len && !s.rebake && veinkit.same(state[STATE / 4 * 3..STATE / 4 * 3 + new * 2], state[s.order_at..s.order_at + new * 2])
+    if same {
+        let stamp: [u8; 8] = [0; 8]
+        veinkit.put64(mut stamp, 0, sys.about(path).modified_ns)
+        let first: [u8; 600] = [0; 600]
+        let _ = path_in(s, "vein/first\0", mut first)
+        let fd = sys.open(first, 1)
+        if fd >= 0 {
+            let _ = sys.Sys.pwrite(fd, stamp, 64)
+            let _ = sys.Sys.close(fd)
+        }
+    } else {
+        if s.simple {
+            s.bake(args, mut state, mut out, mut tmp, mut rank, index, letters)
+            s = copy
+            s.order_at = STATE / 2
+        } else { s.prepare_later() }
+    }
+    s.start(words, full, list.part(index, app, veinkit.FOLDER), mut tmp)
+    s.refilter(state, mut rank, index)
+    .Redraw
+}
+
+/// Leaves a second process behind to make the next opening picture, which takes the helper of an elaborate theme too long to wait for. It
+/// has no window: `vein --prepare` does everything an opening does, except showing it.
+priv fn Session.prepare_later(s: Session) needs { sys.Sys } {
+    if sys.Sys.fork() == 0 {
+        let _ = sys.Sys.setsid()
+        let tmp: [u64; 3] = [0; 3]
+        let words = "vein\0--prepare\0"
+        let _ = sys.Sys.copy_words(s.tmp_at + 64000, words, words.len())
+        tmp[0] = s.tmp_at + 64000
+        tmp[1] = s.tmp_at + 64005
+        let _ = sys.Sys.exec("/proc/self/exe\0", tmp, s.env)
+        sys.Sys.quit(1)
+    }
+}
+
+/// Starts a typed command.
+priv fn Session.run(mut s: Session, words: [u8], folder: [u8], args: [u8], mut tmp: [u8]) -> Next needs { sys.Sys } {
+    let full: [u8; 1100] = [0; 1100]
+    if s.which(words, args, mut full) { s.start(words, full, folder, mut tmp) }
+    .Redraw
+}
+
+/// Becomes the program: this process turns into it, which closes the window and the connection. Only comes back if that failed.
+priv fn Session.start(mut s: Session, words: [u8], full: [u8], folder: [u8], mut tmp: [u8]) needs { sys.Sys } {
+    // Started by hand from a terminal, let go of it: the terminal gets its prompt back and can be closed.
+    if sys.Sys.isatty(0) == 1 {
+        if sys.Sys.fork() > 0 { sys.Sys.quit(0) }
+        let _ = sys.Sys.setsid()
+    }
+    if folder.len() > 1 { let _ = sys.Sys.chdir(folder) }
+    let list = s.pointers(words, mut tmp)
+    let _ = sys.Sys.exec(full, list, s.env)
+    s.say("Can't start ", words[0..std.bytes.find_byte(words, 0, words.len(), 0)])
+}
+
+/// Finds the program named by the first of `words`, or leaves a message saying it isn't there.
+priv fn Session.which(mut s: Session, words: [u8], args: [u8], mut full: [u8]) -> bool needs { sys.Sys } {
+    let end = std.bytes.find_byte(words, 0, words.len(), 0)
+    let name = words[0..end]
+    if end != 0 && end < 512 {
+        if std.bytes.find_byte(name, 0, end, '/') < end {
+            let _ = veinkit.put(mut full, 0, words[0..end + 1])
+            if runnable(full) { return true }
+        } else {
+            let dirs = args[s.path.from..s.path.to]
+            let at: u64 = 0
+            while at < dirs.len() {
+                let to = std.bytes.find_byte(dirs, at, dirs.len(), ':')
+                if to > at && to - at < 512 {
+                    let k = veinkit.put(mut full, 0, dirs[at..to])
+                    full[k] = '/'
+                    let _ = veinkit.put(mut full, k + 1, words[0..end + 1])
+                    if runnable(full) { return true }
+                }
+                at = to + 1
+            }
+        }
+    }
+    s.say("Can't find the program ", name)
+    false
+}
+
+priv fn runnable(path: [u8]) -> bool needs { sys.Sys } {
+    let a = sys.about(path)
+    a.found && a.mode & 0xf000 == 0x8000 && a.mode & 73 != 0
+}
+
+/// Asks for the clipboard's text, which arrives later as an event.
+priv fn Session.ask_paste(mut s: Session, primary: bool, mut out: [u8], mut input: [u8], time: u32) needs { sys.Sys } {
+    let clip_seq = s.intern(mut out, "CLIPBOARD")
+    let text_seq = s.intern(mut out, "UTF8_STRING")
+    let clip = s.reply(out, mut input, clip_seq)
+    if clip == x11.NONE { return }
+    let from = if primary { PRIMARY } else { veinkit.u32_at(input, clip + 8) }
+    let text = s.reply(out, mut input, text_seq)
+    if text != x11.NONE { s.convert(mut out, from, veinkit.u32_at(input, text + 8), time) }
+}
+
+priv fn Session.paste(mut s: Session, mut out: [u8], mut input: [u8]) -> bool needs { sys.Sys } {
+    let seq = s.take_property(mut out)
+    let r = s.reply(out, mut input, seq)
+    if r == x11.NONE || input[r + 1] != 8 { return false }
+    let size = veinkit.u32_at(input, r + 16).to_u64()
+    if size + 32 > s.packet(input, r) { return false }
+    s.field.insert(input[r + 32..r + 32 + size])
+    true
+}
+
+priv fn Session.click(mut s: Session, e: [u8], args: [u8], mut state: [u8], mut out: [u8], mut tmp: [u8], mut rank: [u64], index: [u8], letters: [u8]) -> Next needs { sys.Sys } {
+    if e[1] == 4 { return s.press(.Up, args, mut state, mut out, mut tmp, mut rank, index, letters) }
+    if e[1] == 5 { return s.press(.Down, args, mut state, mut out, mut tmp, mut rank, index, letters) }
+    if e[1] != 1 { return .Stay }
+    let px = short(e, 20) - s.wx
+    let py = short(e, 22) - s.wy
+    if px < 0 || py < 0 || px >= s.wide.to_i64() || py >= s.tall.to_i64() { return .Leave(QUIT) }
+    let time = veinkit.u32_at(e, 4)
+    if !s.simple {
+        let near = s.click_row == (px / 4).to_u64() * 100000 + (py / 4).to_u64()
+        let double = near && time.wrapping_sub(s.click_time) < DOUBLE_CLICK_MS
+        s.click_row = (px / 4).to_u64() * 100000 + (py / 4).to_u64()
+        s.click_time = time
+        if s.message_len != 0 {
+            s.message_len = 0
+            let _ = s.ask(mut tmp, theme.SAY, 0, 0, 0, "")
+        }
+        s.seen = s.ask(mut tmp, theme.CLICK, if double { 1 } else { 0 }, px, py, "")
+        if s.seen.cancelled { return .Leave(QUIT) }
+        return if s.seen.accepted { s.press(.Accept, args, mut state, mut out, mut tmp, mut rank, index, letters) } else { .Redraw }
+    }
+    let .Some(row) = s.look.row_at(px, py) else { return .Stay }
+    let page = s.look.rows.to_u64()
+    let i = s.selected / page * page + row
+    if i >= s.found || s.message_len != 0 { return .Stay }
+    let double = s.click_row == i && time.wrapping_sub(s.click_time) < DOUBLE_CLICK_MS
+    s.click_row = i
+    s.click_time = time
+    s.selected = i
+    if double { s.press(.Accept, args, mut state, mut out, mut tmp, mut rank, index, letters) } else { .Redraw }
+}

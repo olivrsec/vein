@@ -1,0 +1,63 @@
+/* void: a minimal, pure black theme for rofi and vein.
+ *
+ * Only the search text and the apps are left. The selected app is the bright one, and the letters you typed turn bold. */
+
+configuration {
+    /* Just the names, without "(File Manager)" and the like. */
+    drun-display-format: "{name}";
+}
+
+* {
+    font:             "JetbrainsMono 11";
+    dim:              #777777;
+    bright:           #ffffff;
+    background-color: #000000;
+    text-color:       @dim;
+    margin:           0;
+    padding:          0;
+    border:           0;
+    spacing:          0;
+}
+
+window {
+    width:        500px;
+    /* Barely there: it keeps the window apart from a black screen behind it. */
+    border:       1px;
+    border-color: #1f1f1f;
+}
+
+mainbox {
+    children: [ inputbar, listview ];
+}
+
+inputbar {
+    padding:  16px 20px 10px;
+    children: [ entry ];
+}
+
+entry {
+    text-color:  @bright;
+    placeholder: "";
+    cursor:      text;
+}
+
+listview {
+    lines:        8;
+    fixed-height: false;
+    scrollbar:    false;
+    padding:      0 0 12px;
+}
+
+element {
+    padding: 6px 20px;
+    cursor:  pointer;
+}
+
+element selected {
+    text-color: @bright;
+}
+
+element-text {
+    text-color: inherit;
+    highlight:  bold;
+}

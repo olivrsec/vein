@@ -1,0 +1,53 @@
+namespace vein.keys
+
+fn press(sym: u32, state: u16) -> Action {
+    let dead: u32 = 0
+    action(sym, state, mut dead, [])
+}
+
+test "plain keys type and control keys edit" {
+    assert press('a', 0) == .Type('a')
+    assert press('w', 4) == .ClearLine
+    assert press('V', 5) == .PastePrimary
+    assert press('v', 4) == .PasteClipboard
+    assert press(0xff0d, 0) == .Accept && press(0xff8d, 0) == .Accept
+    assert press(0xffff, 1) == .Forget && press(0xffff, 0) == .DeleteForward
+    assert press(0xffe1, 0) == .Nothing
+}
+
+test "accent keys combine with the next letter" {
+    let dead: u32 = 0
+    assert action(0xfe53, 0, mut dead, []) == .Nothing
+    assert action('a', 0, mut dead, []) == .Type(0xe3)
+    assert action('a', 0, mut dead, []) == .Type('a')
+    assert with_accent(0xfe5b, 'c') == 0xe7
+    assert with_accent(0xfe51, 'x') == 'x'
+}
+
+test "shift, caps lock and the keypad" {
+    let table = std.bytes.Bytes.new()
+    for s in [97u32, 65, 49, 33, 0xff95, 0xffb7] { table.push_u32_le(s) }
+    let t = table.into_vec()
+    assert lookup(t, 8, 2, 8, 0) == 'a' && lookup(t, 8, 2, 8, 1) == 'A'
+    assert lookup(t, 8, 2, 8, 2) == 'A' && lookup(t, 8, 2, 8, 3) == 'a'
+    assert lookup(t, 8, 2, 9, 2) == '1' && lookup(t, 8, 2, 9, 1) == '!'
+    assert lookup(t, 8, 2, 10, 0) == 0xff95 && lookup(t, 8, 2, 10, 16) == 0xffb7
+    assert lookup(t, 8, 2, 200, 0) == 0 && lookup(t, 8, 2, 1, 0) == 0
+    assert char_of(0xffb7) == '7'
+}
+
+test "the user's own bindings replace the usual ones" {
+    let b = std.bytes.Bytes.new()
+    // Control+j: down. Shift+Return: accept. Control+V: paste. Shift+Tab: up. Control+Shift+k: up.
+    for k in [(0x6au32, 4u8, 29u8), (0xff0d, 1, 17), (0x56, 4, 1), (0xfe20, 0, 28), (0x6b, 5, 28)] {
+        b.push_u32_le(k.0)
+        b.push_bytes([k.1, k.2, 0, 0])
+    }
+    let v = b.into_vec()
+    let dead: u32 = 0
+    assert action('j', 4, mut dead, v) == .Down && action('j', 0, mut dead, v) == .Type('j')
+    assert action(0xff0d, 1, mut dead, v) == .Accept && action(0xff0d, 0, mut dead, v) == .Type(' ')
+    assert action('V', 5, mut dead, v) == .PastePrimary && action('v', 4, mut dead, v) == .Nothing
+    assert action(0xfe20, 1, mut dead, v) == .Up && action('K', 5, mut dead, v) == .Up
+    assert action('m', 4, mut dead, v) == .Nothing
+}

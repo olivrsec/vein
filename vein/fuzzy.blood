@@ -1,0 +1,178 @@
+/// Fuzzy matching and ranking, with the same rules as rofi's `matching: fuzzy` + `sorting-method: fzf`.
+/// Works on the lowercase texts and letter values `vein-index` prepared.
+namespace vein.fuzzy
+
+const MAX_TOKENS: u64 = 64
+
+/// A search, split at spaces. A `-word` must not match.
+pub struct Query {
+    /// All its characters in lower case, spaces included.
+    priv chars: [u32; 512]
+    count: u64
+    tokens: u64
+    /// Where each word starts and ends in `chars`, without its dash.
+    priv from: [u16; 64]
+    priv to: [u16; 64]
+    priv negated: [bool; 64]
+    /// The letter set each word needs, or 0 when it has characters beyond ASCII.
+    priv ascii: [bool; 64]
+    priv needs_bits: [u64; 64]
+}
+
+pub fn Query.of(text: [u8]) -> Query {
+    let q = Query {
+        chars: [0; 512], count: 0, tokens: 0, from: [0; 64], to: [0; 64], negated: [false; 64], ascii: [true; 64], needs_bits: [0; 64]
+    }
+    let open = false
+    let i: u64 = 0
+    while i < text.len() && q.count < 512 {
+        let d = veinkit.decode(text, i)
+        i += d.len
+        let c = veinkit.fold(d.c)
+        q.chars[q.count] = c
+        q.count += 1
+        if c == ' ' {
+            if open { q.tokens += 1 }
+            open = false
+            continue
+        }
+        if q.tokens == MAX_TOKENS { continue }
+        let t = q.tokens
+        if !open {
+            open = true
+            q.negated[t] = c == '-'
+            q.from[t] = (if c == '-' { q.count } else { q.count - 1 }).to_u16()
+            q.to[t] = q.from[t]
+            if c == '-' { continue }
+        }
+        q.to[t] = q.count.to_u16()
+        q.needs_bits[t] = q.needs_bits[t] | veinkit.bit(c)
+        if c >= 128 { q.ascii[t] = false }
+    }
+    if open && q.tokens < MAX_TOKENS { q.tokens += 1 }
+    q
+}
+
+/// Whether word `t`'s letters all appear, in order, within one of the NUL-ended pieces of `text`.
+priv fn found(q: Query, t: u64, text: [u8]) -> bool {
+    let from = q.from[t].to_u64()
+    let to = q.to[t].to_u64()
+    if from == to { return true }
+    let i = from
+    let next = q.chars[from]
+    if q.ascii[t] {
+        for b in text {
+            if b.to_u32() == next {
+                i += 1
+                if i == to { return true }
+                next = q.chars[i]
+            } else if b == 0 && i != from {
+                i = from
+                next = q.chars[from]
+            }
+        }
+        return false
+    }
+    let at: u64 = 0
+    while at < text.len() {
+        let c = veinkit.decode(text, at)
+        at += c.len
+        if c.c == next {
+            i += 1
+            if i == to { return true }
+            next = q.chars[i]
+        } else if c.c == 0 {
+            i = from
+            next = q.chars[from]
+        }
+    }
+    false
+}
+
+/// Whether every word matches one of the app's texts. `bits` is the set of letters in them.
+pub fn Query.matches(q: Query, texts: [u8], bits: u64) -> bool {
+    for t in 0..q.tokens {
+        let hit = q.needs_bits[t] & bits == q.needs_bits[t] && found(q, t, texts)
+        if hit == q.negated[t] { return false }
+    }
+    true
+}
+
+/// Notes in `out` which of the `n` lowercase characters `chars` the words matched, for the bold underline.
+pub fn Query.marks(q: Query, chars: [u32], mut out: [bool]) {
+    for k in 0..chars.len() { out[k] = false }
+    for t in 0..q.tokens {
+        let from = q.from[t].to_u64()
+        let to = q.to[t].to_u64()
+        if q.negated[t] || from == to { continue }
+        let hits: [u16; 512] = [0; 512]
+        let i = from
+        for at in 0..chars.len() {
+            if chars[at] != q.chars[i] { continue }
+            hits[i - from] = at.to_u16()
+            i += 1
+            if i == to {
+                for k in 0..to - from { out[hits[k].to_u64()] = true }
+                i = from
+            }
+        }
+    }
+}
+
+const MIN_SCORE: i64 = -1073741824
+const GAP: i64 = -5
+const CONSECUTIVE: i64 = 45
+const MAX_LEN: u64 = 256
+
+/// Working space for [[Query.distance]], to reuse between names.
+pub struct Room {
+    priv chars: [u32; 256]
+    priv best: [i64; 256]
+}
+pub fn Room.new() -> Room { Room { chars: [0; 256], best: [0; 256] } }
+
+/// How far a name is from the search: lower is better. Matches rofi 2.0's `rofi_scorer_fuzzy_evaluate`.
+/// `name` is in lower case; `gains` says what matching each of its characters is worth.
+pub fn Query.distance(q: Query, name: [u8], gains: [u8], mut room: Room) -> i64 {
+    let n = gains.len()
+    if n > MAX_LEN { return 0 - MIN_SCORE }
+    let at: u64 = 0
+    for i in 0..n {
+        room.best[i] = MIN_SCORE
+        room.chars[i] = 0
+        if at >= name.len() { continue }
+        let c = veinkit.decode(name, at)
+        room.chars[i] = c.c
+        at += c.len
+    }
+    let first = true
+    let word_start = true
+    let up_left: i64 = 0
+    let up_lefts: i64 = 0
+    for k in 0..q.count {
+        let pc = q.chars[k]
+        if pc == ' ' {
+            word_start = true
+            continue
+        }
+        let lefts = MIN_SCORE
+        for i in 0..n {
+            let left = room.best[i]
+            lefts = std.num.max(lefts + GAP, left)
+            let next = MIN_SCORE
+            if room.chars[i] == pc {
+                let gain = gains[i].to_i64()
+                let t = if word_start { gain * 2 } else { gain }
+                next = if first { t - 4 * i.to_i64() } else { std.num.max(up_left + CONSECUTIVE, up_lefts + t) }
+            }
+            room.best[i] = next
+            up_left = left
+            up_lefts = lefts
+        }
+        first = false
+        word_start = false
+    }
+    let best = MIN_SCORE
+    for i in 0..n { best = std.num.max(best + GAP, room.best[i]) }
+    0 - best
+}
