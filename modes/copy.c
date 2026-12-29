@@ -2,6 +2,7 @@
    process does, until something else is copied. */
 #include <fcntl.h>
 #include <glib.h>
+#include <signal.h>
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -63,7 +64,21 @@ void vein_leave_copy(void) {
     for (int i = 0; i < 3; i++) dup2(none, i);
     if (config.backend != DISPLAY_XCB) {
       int in[2];
-      if (!pipe(in) && write(in[1], vein_copied, strlen(vein_copied)) >= 0) { dup2(in[0], 0); close(in[1]); if (!fork()) execlp("wl-copy", "wl-copy", NULL); }
+      if (pipe(in)) _exit(0);
+      pid_t tool = fork();
+      if (!tool) {
+        dup2(in[0], 0);
+        // It stays behind by itself. If `told` stayed open in it, vein would wait until something else is copied.
+        for (int i = 3, n = sysconf(_SC_OPEN_MAX); i < MIN(n, 1024); i++) close(i);
+        execlp("wl-copy", "wl-copy", NULL);
+        _exit(1);
+      }
+      close(in[0]);
+      signal(SIGPIPE, SIG_IGN);
+      if (write(in[1], vein_copied, strlen(vein_copied)) < 0) {}
+      close(in[1]);
+      // Once it's done with this, the text is on the clipboard.
+      if (tool > 0) waitpid(tool, NULL, 0);
       _exit(0);
     }
     if (told[1] != 3) dup2(told[1], 3);
