@@ -244,6 +244,14 @@ pub fn vein.Session.send_picture(mut s: vein.Session, mut out: [u8], mut canvas:
     let stride = s.aw.to_u64()
     let y: u64 = 0
     while y < h {
+        // Most of the window seldom changes, and whole rows are quick to compare.
+        if w <= kw && y < kh {
+            let at = y * stride * 4
+            if canvas[at..at + w * 4].eq(canvas[half + at..half + at + w * 4]) {
+                y += 1
+                continue
+            }
+        }
         let ch = band(canvas, stride, y, w, h)
         let x: u64 = 0
         while x < w {

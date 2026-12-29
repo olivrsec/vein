@@ -274,6 +274,18 @@ static void say(RofiViewState *s, const char *text) {
   } else if (s->text && *text) textbox_text(s->text, text);
 }
 
+/** Matches are usually shown in bold, and the first key would have to wait for that font. Get it while there's nothing else to do. */
+static void get_ready(RofiViewState *s) {
+  if (!s->list_view || !s->sw || !vein_list_look(s->list_view).text) return;
+  PangoLayout *p = lay(s, 1, "abcdefghijklmnopqrstuvwxyz", TRUE);
+  cairo_surface_t *on = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
+  cairo_t *c = cairo_create(on);
+  pango_cairo_show_layout(c, p);
+  cairo_destroy(c);
+  cairo_surface_destroy(on);
+  g_object_unref(p);
+}
+
 /** Stands in for rofi's main loop. */
 void vein_loop(G_GNUC_UNUSED GMainLoop *l) {
   static struct request r;
@@ -284,6 +296,7 @@ void vein_loop(G_GNUC_UNUSED GMainLoop *l) {
   // vein decides when the caret blinks.
   if (s->text && s->text->blink_timeout) { g_source_remove(s->text->blink_timeout); s->text->blink_timeout = 0; }
   if (send(3, &a, answer(s, &a), 0) < 0) _exit(1);
+  get_ready(s);
   for (;;) {
     ssize_t n = recv(3, &r, sizeof r - 1, 0);
     if (n < (ssize_t)offsetof(struct request, text)) { vein_keep_icons(); _exit(0); }
