@@ -6,6 +6,7 @@
    Small copies: apps ship icons of up to 1024 pixels, and unpacking those only to shrink them is most of the work of drawing a list. Each copy
    goes with its file's path, size and time, so a changed icon is noticed. */
 #include <glib.h>
+#include <glib/gstdio.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -16,6 +17,8 @@
 #include "nkutils-xdg-theme.h"
 #include "inside.h"
 
+/* vein-modes loads icons in several threads at once. */
+static GMutex lock;
 static GHashTable *known;
 static gboolean added;
 static char *file;
@@ -44,7 +47,7 @@ static void load(void) {
   g_free(text);
 }
 
-gchar *vein_get_icon(G_GNUC_UNUSED NkXdgThemeContext *none, const gchar *const *themes, const gchar *kind, const gchar *name, gint size, gint scale, gboolean svg) {
+static gchar *get_icon(const gchar *const *themes, const gchar *kind, const gchar *name, gint size, gint scale, gboolean svg) {
   if (!known) load();
   char *key = g_strdup_printf("%s %s %d %d %d %s", themes && themes[0] ? themes[0] : "", kind ? kind : "", size, scale, svg, name);
   const char *was = strpbrk(key, "\t\n") ? NULL : g_hash_table_lookup(known, key);
@@ -52,6 +55,13 @@ gchar *vein_get_icon(G_GNUC_UNUSED NkXdgThemeContext *none, const gchar *const *
   if (!real) { real = nk_xdg_theme_context_new(fallbacks, NULL); nk_xdg_theme_preload_themes_icon(real, themes); }
   gchar *found = nk_xdg_theme_get_icon(real, themes, kind, name, size, scale, svg);
   if (strpbrk(key, "\t\n") || (found && strchr(found, '\n'))) g_free(key); else { g_hash_table_insert(known, key, g_strdup(found ? found : "")); added = TRUE; }
+  return found;
+}
+
+gchar *vein_get_icon(G_GNUC_UNUSED NkXdgThemeContext *none, const gchar *const *themes, const gchar *kind, const gchar *name, gint size, gint scale, gboolean svg) {
+  g_mutex_lock(&lock);
+  gchar *found = get_icon(themes, kind, name, size, scale, svg);
+  g_mutex_unlock(&lock);
   return found;
 }
 
@@ -100,10 +110,12 @@ GdkPixbuf *vein_load_icon(const char *path, int w, int h, gboolean keep_shape, G
   struct stat st;
   gboolean small = w <= LARGEST && h <= LARGEST && (w > 0 || h > 0) && keep_shape && stat(path, &st) == 0;
   if (!small) return gdk_pixbuf_new_from_file_at_scale(path, w, h, keep_shape, error);
+  g_mutex_lock(&lock);
   if (!copies) load_copies();
   guint64 changed = st.st_mtim.tv_sec * 1000000000ull + st.st_mtim.tv_nsec;
   char *key = copy_key(path, w, h);
   const char *was = g_hash_table_lookup(copies, key);
+  g_mutex_unlock(&lock);
   struct copy c;
   if (was) {
     memcpy(&c, was, sizeof c);
@@ -122,9 +134,11 @@ GdkPixbuf *vein_load_icon(const char *path, int w, int h, gboolean keep_shape, G
     int row = c.w * (c.alpha ? 4 : 3);
     if (gdk_pixbuf_get_n_channels(p) == (c.alpha ? 4 : 3)) {
       c.length = sizeof c + strlen(path) + 1 + row * c.h;
+      g_mutex_lock(&lock);
       g_string_append_len(fresh, (char *)&c, sizeof c);
       g_string_append_len(fresh, path, strlen(path) + 1);
       for (guint32 y = 0; y < c.h; y++) g_string_append_len(fresh, (char *)gdk_pixbuf_read_pixels(p) + y * gdk_pixbuf_get_rowstride(p), row);
+      g_mutex_unlock(&lock);
     }
   }
   return p;
@@ -142,8 +156,10 @@ static void keep_copies(void) {
 }
 
 void vein_keep_icons(void) {
+  g_mutex_lock(&lock);
+  if (added || (fresh && fresh->len)) { char *dir = g_build_filename(g_get_user_cache_dir(), "vein", NULL); g_mkdir_with_parents(dir, 0700); g_free(dir); }
   keep_copies();
-  if (!added) return;
+  if (!added) { g_mutex_unlock(&lock); return; }
   added = FALSE;
   const char *since = g_hash_table_lookup(known, "");
   GString *out = g_string_new(NULL);
@@ -154,4 +170,5 @@ void vein_keep_icons(void) {
   while (g_hash_table_iter_next(&it, &k, &v)) if (*(char *)k) g_string_append_printf(out, "%s\t%s\n", (char *)k, (char *)v);
   g_file_set_contents(file, out->str, out->len, NULL);
   g_string_free(out, TRUE);
+  g_mutex_unlock(&lock);
 }
