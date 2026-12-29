@@ -2,7 +2,7 @@
 import os,shutil,subprocess,tempfile
 
 REPO=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-VEIN=REPO+'/bin/vein'
+VEIN=os.environ.get('VEIN',REPO+'/bin/vein')
 SHOTS=os.path.join(tempfile.gettempdir(),'vein-shots');os.makedirs(SHOTS,exist_ok=True)
 CACHE=os.path.join(tempfile.gettempdir(),'vein-cache');os.makedirs(CACHE,exist_ok=True)
 DATA=':'.join([os.path.expanduser('~/.local/share/flatpak/exports/share'),'/var/lib/flatpak/exports/share','/usr/local/share','/usr/share'])

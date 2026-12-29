@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 if [ -n "$DEV_ROOT" ]; then export PKG_CONFIG_SYSROOT_DIR=$DEV_ROOT PKG_CONFIG_LIBDIR=$DEV_ROOT/usr/lib/pkgconfig:$DEV_ROOT/usr/share/pkgconfig PATH=$PATH:$DEV_ROOT/usr/bin; fi
 P='fontconfig pangocairo gio-unix-2.0 gmodule-2.0 gdk-pixbuf-2.0 xkbcommon cairo-xcb xcb-aux xcb-xkb xkbcommon-x11 xcb-ewmh xcb-icccm xcb-randr xcb-cursor xcb-xinerama xcb-keysyms libstartup-notification-1.0'
 T=bin/theme-objects; B=bin/modes-objects; R=vendor/rofi; mkdir -p $B
-SRC="$T/theme-lexer.c $T/theme-parser.c $T/resources.c $R/config/config.c $R/libgwater-xcb/libgwater-xcb.c $(ls $R/source/*.c $R/source/widgets/*.c $R/source/xcb/*.c $R/source/modes/*.c | grep -v -e wayland -e modes/run.c -e /rofi.c -e fetcher) modes/rofi_inside.c modes/run_inside.c modes/quick.c theme/icons.c theme/fonts.c"
+SRC="$T/theme-lexer.c $T/theme-parser.c $T/resources.c $R/config/config.c $R/libgwater-xcb/libgwater-xcb.c $(ls $R/source/*.c $R/source/widgets/*.c $R/source/xcb/*.c $R/source/modes/*.c | grep -v -e wayland -e modes/run.c -e modes/drun.c -e /rofi.c -e fetcher) modes/rofi_inside.c modes/run_inside.c theme/drun_inside.c modes/quick.c theme/icons.c theme/fonts.c theme/search.c"
 W=
 if [ "$WAYLAND" = 1 ]; then
   P="$P wayland-client wayland-cursor"; W=-DVEIN_WAYLAND
@@ -27,12 +27,17 @@ if [ "$WAYLAND" = 1 ]; then
 fi
 F="-O2 -std=gnu11 -w -ffunction-sections -fdata-sections -D_GNU_SOURCE $W -DG_LOG_DOMAIN=\"Rofi\" -Imodes -Itheme -I$B -I$T -I$R -I$R/include -I$R/libgwater-xcb -I$R/libgwater-wayland -I$R/libnkutils/core/include -I$R/libnkutils/bindings/include -DNK_EXPORT= -DNK_ENABLE_BINDINGS $(pkg-config --cflags $P)"
 [ -z "$DEV_ROOT" ] || F="$F -isystem $DEV_ROOT/usr/include"
+# See theme/search.c.
+M=-Dhelper_token_match=vein_match
+V="$M -Dhelper_tokenize=vein_tokenize -Dhelper_tokenize_free=vein_forget -Drofi_scorer_fuzzy_evaluate=vein_score -Dlevenshtein=vein_distance -Dg_qsort_with_data=vein_order"
 O=
 build() { o=$B/$(echo "$1" | tr / _).o; $CC $F $2 -include modes/config.h -c "$1" -o "$o" & O="$O $o"; }
 for f in $SRC; do
   case $f in
     */xcb/view.c) build $f '-Dpango_cairo_font_map_get_default=vein_font_map -Dg_timeout_add=vein_refresh' ;;
     */wayland/view.c) build $f -Dpango_cairo_font_map_get_default=vein_font_map ;;
+    */source/view.c) build $f "$V" ;;
+    */modes/*|*/run_inside.c|*/drun_inside.c) build $f $M ;;
     *) build $f '' ;;
   esac
 done

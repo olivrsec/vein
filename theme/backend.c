@@ -195,7 +195,13 @@ static size_t answer(RofiViewState *s, struct answer *a) {
   a->shown = s->filtered_lines;
   a->selected = s->list_view ? listview_get_selected(s->list_view) : 0;
   a->flags = 4;
-  for (int y = 0; y < a->h && a->flags; y++) for (int x = 0; x < a->w; x++) if (pixels[y * mon.w + x] >> 24 != 255) { a->flags = 0; break; }
+  for (int y = 0; y < a->h && a->flags; y++) {
+    // A whole row at a time, so that the compiler can take many pixels at once.
+    const guint32 *row = pixels + (gsize)y * mon.w;
+    guint32 all = ~0u;
+    for (int x = 0; x < a->w; x++) all &= row[x];
+    if (all >> 24 != 255) a->flags = 0;
+  }
   if (s->quit) {
     if (s->retv & (MENU_QUICK_SWITCH | MENU_CUSTOM_COMMAND)) { a->flags |= 8; a->selected = s->retv & MENU_LOWER_MASK; }
     else a->flags |= s->retv & MENU_OK || s->retv & MENU_CUSTOM_INPUT ? 1 : 2;
@@ -321,10 +327,17 @@ static gboolean copies_screen(void) {
   Property *p = w ? rofi_theme_find_property(w, P_STRING, "transparency", FALSE) : NULL;
   return p && p->type == P_STRING && (!g_strcmp0(p->value.s, "screenshot") || !g_strcmp0(p->value.s, "background"));
 }
+/** The app mode's own settings say which folders to read. vein-index always reads the usual ones. */
+static gboolean own_folders(void) {
+  ThemeWidget *w = rofi_config_find_widget("drun", NULL, TRUE);
+  static const char *const names[] = {"scan-desktop", "parse-user", "parse-system"};
+  for (gsize i = 0; i < G_N_ELEMENTS(names); i++) if (w && rofi_theme_find_property(w, P_BOOLEAN, names[i], TRUE)) return TRUE;
+  return FALSE;
+}
 /** Takes the place of -dump-config. A line each. */
 void vein_settings(G_GNUC_UNUSED FILE *out, G_GNUC_UNUSED gboolean changes) {
   gboolean beyond = beyond_vein() || copies_screen();
-  printf("drun %s\n", beyond || config.drun_show_actions || !same(config.drun_url_launcher, "xdg-open") || !same(config.run_shell_command, "{terminal} -e {cmd}") ? "no" : "yes");
+  printf("drun %s\n", beyond || own_folders() || config.drun_show_actions || !same(config.drun_url_launcher, "xdg-open") || !same(config.run_shell_command, "{terminal} -e {cmd}") ? "no" : "yes");
   printf("run %s\n", beyond || !same(config.run_list_command, "") ? "no" : "yes");
   printf("terminal %s\n", config.terminal_emulator ? config.terminal_emulator : "");
   char *own = g_build_filename(g_get_user_config_dir(), "rofi", "config.rasi", NULL);

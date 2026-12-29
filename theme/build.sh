@@ -15,14 +15,21 @@ echo '#define NK_PACKAGE_VERSION ""' > $B/nkutils-git-version.h
 echo '' > $B/wayland-version.h
 F="-O2 -std=gnu11 -w -ffunction-sections -fdata-sections -D_GNU_SOURCE -DG_LOG_DOMAIN=\"vein\" -Itheme -I$B -I$R -I$R/include -I$R/libnkutils/core/include -I$R/libnkutils/bindings/include -DNK_EXPORT= -DNK_ENABLE_BINDINGS $(pkg-config --cflags $P)"
 [ -z "$DEV_ROOT" ] || F="$F -isystem $DEV_ROOT/usr/include"
+# See theme/search.c.
+M=-Dhelper_token_match=vein_match
+V="$M -Dhelper_tokenize=vein_tokenize -Dhelper_tokenize_free=vein_forget -Drofi_scorer_fuzzy_evaluate=vein_score -Dlevenshtein=vein_distance -Dg_qsort_with_data=vein_order"
 O=
 build() { o=$B/$(echo "$1" | tr / _).o; $CC $F $2 -include theme/config.h -c "$1" -o "$o" & O="$O $o"; }
-for f in $B/theme-lexer.c $B/theme-parser.c $B/resources.c theme/backend.c theme/icons.c theme/fonts.c theme/drun_inside.c theme/box_inside.c theme/listview_inside.c theme/keyb_inside.c modes/run_inside.c $R/config/config.c; do build $f ''; done
+for f in $B/theme-lexer.c $B/theme-parser.c $B/resources.c theme/backend.c theme/icons.c theme/fonts.c theme/search.c theme/drun_inside.c theme/box_inside.c theme/listview_inside.c theme/keyb_inside.c modes/run_inside.c $R/config/config.c; do
+  case $f in */run_inside.c|*/drun_inside.c) build $f $M ;; *) build $f '' ;; esac
+done
 for f in $R/source/*.c $R/source/widgets/*.c $R/source/modes/*.c; do
   case $f in
     */modes/drun.c|*/modes/run.c|*/modes/ssh.c|*/modes/window.c|*wayland*|*/widgets/box.c|*/widgets/listview.c|*/source/keyb.c) ;;
     */rofi.c) build $f '-Dmain=rofi_main -Dg_main_loop_run=vein_loop -Dcreate_pid_file=vein_no_lock -Dconfig_parse_dump_config_rasi_format=vein_settings' ;;
     */rofi-icon-fetcher.c) build $f '-Dg_thread_pool_push=vein_run_now -Dnk_xdg_theme_get_icon=vein_get_icon -Dgdk_pixbuf_new_from_file_at_scale=vein_load_icon -Dnk_xdg_theme_context_new=vein_icon_themes -Dnk_xdg_theme_preload_themes_icon=vein_no_preload' ;;
+    */source/view.c) build $f "$V" ;;
+    */modes/*) build $f $M ;;
     *) build $f '' ;;
   esac
 done
