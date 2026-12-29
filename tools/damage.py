@@ -1,4 +1,4 @@
-"""Starts vein with damaged cache files, and checks that it still opens, reacts and closes. Needs tools/display.sh running and xdotool."""
+"""Starts vein with damaged cache files, and checks that it still opens, reacts and closes. Needs what box.sh does, and xdotool."""
 import os,random,shutil,subprocess,tempfile,time
 from lib import *
 r=random.Random(5);T=tempfile.mkdtemp();C=T+'/c';os.makedirs(C);os.makedirs(T+'/g/rofi')

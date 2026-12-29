@@ -1,6 +1,6 @@
 """Plays the same scenes in rofi and in vein, for everything besides plain app launching, and compares what comes out: every picture, the
 text printed, the exit code, the programs started and the history. Usage: modes.py [part of a name...]
-Needs tools/display.sh running, and rofi, xdotool, maim and Pillow; i3 for the window switcher."""
+Needs what box.sh does, and rofi, xdotool, maim and Pillow; i3 for the window switcher."""
 import os,shutil,subprocess,sys,tempfile,time
 from PIL import Image,ImageChops
 from lib import *

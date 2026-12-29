@@ -1,7 +1,7 @@
 """Compares vein's window with rofi's, theme by theme and key by key.
 Usage: compare.py [theme.rasi...]; without any, every theme that came with rofi. ICONS=1 turns icons on.
 MODE=run (or ssh, window, filebrowser, keys, combi) compares that instead of the apps.
-Needs tools/display.sh running, and rofi, xdotool, maim and Pillow. Prints how many pixels clearly differ after each step. A few dozen in the first
+Needs what box.sh does, and rofi, xdotool, maim and Pillow. Prints how many pixels clearly differ after each step. A few dozen in the first
 one are the blinking caret."""
 import glob,os,subprocess,sys,tempfile,time
 from PIL import Image,ImageChops

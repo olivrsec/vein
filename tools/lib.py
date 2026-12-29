@@ -1,7 +1,10 @@
-"""Shared by the scripts here. They all use a hidden display, :77. Start one first with tools/display.sh."""
-import os,shutil,subprocess,tempfile
+"""Shared by the scripts here. Importing it moves the script into a box with a hidden display: see box.sh."""
+import os,shutil,subprocess,sys,tempfile
 
 REPO=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if 'VEIN_BOX' not in os.environ: os.execv(REPO+'/tools/box.sh',['box.sh',sys.executable,os.path.abspath(sys.argv[0]),*sys.argv[1:]])
+# They press keys and start programs. Never on a display someone is using.
+if os.listdir('/tmp/.X11-unix')!=['X77']: sys.exit("This isn't the box that box.sh makes.")
 VEIN=os.environ.get('VEIN',REPO+'/bin/vein')
 SHOTS=os.path.join(tempfile.gettempdir(),'vein-shots');os.makedirs(SHOTS,exist_ok=True)
 CACHE=os.path.join(tempfile.gettempdir(),'vein-cache');os.makedirs(CACHE,exist_ok=True)

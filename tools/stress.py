@@ -1,5 +1,5 @@
 """Tries to break vein, and compares random key presses with rofi. Usage: stress.py [ROUNDS [SEED]]
-Needs tools/display.sh running, and rofi, xdotool, maim, xclip, xrandr and Pillow."""
+Needs what box.sh does, and rofi, xdotool, maim, xclip, xrandr and Pillow."""
 import os,random,shutil,subprocess,sys,tempfile,time
 from PIL import Image,ImageChops
 from lib import *

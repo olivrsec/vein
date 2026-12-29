@@ -1,8 +1,9 @@
 #!/bin/sh
 # Usage: bench.sh RUNS name=command[,args]...        speed, from bench.c
 #        TOOL=usage bench.sh RUNS XVFB_PID name=command[,args]...   processor time, memory and wake-ups, from usage.c
-# Needs tools/display.sh running, and the development files of xcb. Runs on the hidden display, with i3's environment and a
+# Needs what box.sh does, and the development files of xcb. Runs in that box, with i3's environment and a
 # stand-in home folder whose path is as long as the real one. Its contents link to the real home, except the cache.
+[ -n "${VEIN_BOX:-}" ] || exec "$(dirname "$0")/box.sh" env ${TOOL:+TOOL="$TOOL"} ${OPEN_ONLY:+OPEN_ONLY=1} "$0" "$@"
 W=$(cd "$(dirname "$0")/.." && pwd)
 T=${TOOL:-bench}; mkdir -p "$W/bin"
 [ "$W/bin/$T" -nt "$W/tools/$T.c" ] || ${CC:-cc} -O2 -w -DIDLE=60 -o "$W/bin/$T" "$W/tools/$T.c" -lxcb -lxcb-xtest -lxcb-damage
