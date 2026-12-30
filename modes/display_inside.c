@@ -2,7 +2,7 @@
 
    When vein turns into vein-modes it leaves its connection to the server open, in the file `-vein-from`. Its window stays on screen and it still has
    the keyboard, so what's typed meanwhile doesn't end up in the program behind. Once we're ready for the keyboard we collect those keys, and do as if they
-   were pressed now. `-vein-keys` has the ones vein had received, four hexadecimal digits each: key and modifiers. */
+   were pressed now. The same goes for keys that come before there's a list to type in, which rofi drops. `-vein-keys` has the ones vein had received, four hexadecimal digits each: key and modifiers. */
 #include <glib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -12,13 +12,32 @@
 #include <xcb/xcb.h>
 
 static void vein_take_over(void);
+static gboolean vein_event(xcb_generic_event_t *e, gpointer d);
 // rofi asks for the keyboard in one place.
 #define xcb_grab_keyboard(...) (vein_take_over(), xcb_grab_keyboard(__VA_ARGS__))
+#include <libgwater-xcb.h>
+// And it hears what happens in one place.
+#define g_water_xcb_source_new(c, name, screen, f, d, free) g_water_xcb_source_new(c, name, screen, vein_event, d, free)
+#include "view.h"
+// Pressing Shift before there was a list crashed it.
+static void vein_update(RofiViewState *s) { if (s) rofi_view_maybe_update(s); }
+#define rofi_view_maybe_update vein_update
 #include "source/xcb/display.c"
+#undef rofi_view_maybe_update
 #undef xcb_grab_keyboard
+#undef g_water_xcb_source_new
 
 static int before = -1;
 static GByteArray *early;
+
+static void remember(guint8 key, guint8 modifiers) {
+  if (!early) early = g_byte_array_new();
+  g_byte_array_append(early, (guint8[]){key, modifiers}, 2);
+}
+static gboolean vein_event(xcb_generic_event_t *e, gpointer d) {
+  if (e && (e->response_type & 127) == XCB_KEY_PRESS && !rofi_view_get_active()) remember(((xcb_key_press_event_t *)e)->detail, ((xcb_key_press_event_t *)e)->state);
+  return main_loop_x11_event_handler(e, d);
+}
 
 /** Reads exactly `n` bytes, but doesn't wait long. */
 static gboolean read_all(void *to, gsize n) {
@@ -36,7 +55,7 @@ static void vein_take_over(void) {
   static gboolean done;
   if (done) return;
   done = TRUE;
-  early = g_byte_array_new();
+  if (!early) early = g_byte_array_new();
   char *given = NULL;
   if (find_arg_str("-vein-keys", &given)) for (; g_ascii_isxdigit(given[0]) && g_ascii_isxdigit(given[1]); given += 2) {
     guint8 b = g_ascii_xdigit_value(given[0]) << 4 | g_ascii_xdigit_value(given[1]);
@@ -52,6 +71,9 @@ static void vein_take_over(void) {
   // Let go of the mouse and the keyboard, then ask where the focus is: everything up to that answer was typed before.
   static const guint8 ask[] = {27, 0, 2, 0, 0, 0, 0, 0, 32, 0, 2, 0, 0, 0, 0, 0, 43, 0, 1, 0};
   if (send(before, ask, sizeof ask, MSG_NOSIGNAL) != sizeof ask) return;
+  // Take the keyboard right behind that. rofi does it again, but if we read the answer first, a key could slip through to the program behind.
+  xcb_discard_reply(xcb->connection, xcb_grab_keyboard(xcb->connection, 1, xcb->screen->root, XCB_CURRENT_TIME, XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_ASYNC).sequence);
+  xcb_flush(xcb->connection);
   guint8 e[32];
   while (read_all(e, 32)) {
     if (e[0] == 1) {
@@ -59,7 +81,7 @@ static void vein_take_over(void) {
       memcpy(&more, e + 4, 4);
       if (!more) break;
       for (guint8 skip[4]; more && read_all(skip, 4); more--) {}
-    } else if ((e[0] & 127) == XCB_KEY_PRESS) g_byte_array_append(early, (guint8[]){e[1], e[28]}, 2);
+    } else if ((e[0] & 127) == XCB_KEY_PRESS) remember(e[1], e[28]);
   }
 }
 
