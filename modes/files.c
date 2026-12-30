@@ -35,12 +35,13 @@ static char *plain(const char *t) {
   if (!parts) return g_ascii_strdown(t, -1);
   char *low = g_utf8_strdown(parts, -1), *to = low;
   g_free(parts);
-  for (const char *c = low; *c; c = g_utf8_next_char(c)) {
+  for (const char *c = low, *end; *c; c = end) {
     gunichar u = g_utf8_get_char(c);
+    // Before moving it, as that can write over where it was.
+    end = g_utf8_next_char(c);
     if (u >= 0x300 && u < 0x370) continue;
-    int n = g_utf8_next_char(c) - c;
-    memmove(to, c, n);
-    to += n;
+    memmove(to, c, end - c);
+    to += end - c;
   }
   *to = 0;
   return low;
