@@ -71,18 +71,19 @@ The options are the ones in [rofi's manual](https://davatorium.github.io/rofi/cu
 
 ### Extras
 
-Start with one of these signs, right in the list of apps:
+Start with one of these signs, right in the list of apps. If you forget them, type `?` to see them all:
 
 ![Finding a file, counting days, and the power menu](docs/extras.png)
 
 | Type | Get |
 |---|---|
-| `=15% of 80` | The answer. <kbd>Enter</kbd> copies it. Also does `5 km in miles`, `100 f in c`, `sqrt(2)` and `255 in hex`. |
+| `=15% of 80` | The answer. <kbd>Enter</kbd> copies it. Also does `5 km in miles`, `100 f in c`, `sqrt(2)` and `255 in hex`. `ans` is the last result, and `=` alone lists your last sums. |
 | `=today + 90 days` | Dates and times: `days until 25 dec`, `3 weeks ago`, `friday`, `time in Tokyo`. |
 | `/report` | Files and folders in your home folder. <kbd>Enter</kbd> opens one, <kbd>Shift</kbd>+<kbd>Enter</kbd> its folder. With only `/` you get the ones you used last. |
 | `:heart` | Emoji by name. <kbd>Enter</kbd> copies the one you pick, and the ones you use most come first. |
 | `?cats` | A web search. If you type an address, such as `?github.com`, it opens that. `?yt cats` searches YouTube. There's also `w` for Wikipedia, `gh` for GitHub, `maps`, `aw` for the ArchWiki and `r` for Reddit. |
 | `!` | Lock, sleep, log out, restart and shut down, as far as your system can. It asks before it closes anything. |
+| `!kill firefox` | Quit a program, with all its processes. With only `!kill` you see what's running, the biggest first. It asks first, and <kbd>Shift</kbd>+<kbd>Enter</kbd> on "Yes" also stops a program that hangs. |
 | `fierfox` | Firefox. If no app matches, vein lists the ones with the closest names. |
 
 The signs work in the list of commands too, except `/`, which starts a command there. You can also open them by themselves, with `vein -show calc`, `files`, `emoji`, `web` or `power`. They can be changed in `config.rasi`, and rofi ignores this part:
@@ -199,6 +200,7 @@ BLOOD_MUSL_SYSROOT=/usr/lib/musl ./build.sh
 - `wayland.py` tries vein on Wayland, in a sway without a screen.
 - `calc_test.sh` tests the calculator by itself.
 - `search_test.sh` compares vein's search with rofi's on random text.
+- `rubbish.py` types rubbish into every list. It's best run with a `vein-modes` built with `CC="clang -g -fsanitize=address,undefined"`, which catches mistakes with memory.
 - `stress.py` and `damage.py` try to break vein with damaged files, missing folders and random keys.
 
 ## Thanks

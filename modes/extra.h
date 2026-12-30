@@ -1,5 +1,5 @@
 #pragma once
-/* See extra.c, files.c, when.c and copy.c. */
+/* See extra.c, files.c, when.c, procs.c and copy.c. */
 #include <glib.h>
 #include "mode.h"
 extern Mode *const vein_modes[];
@@ -23,6 +23,10 @@ void vein_files(const char *text);
 void vein_opened(const char *path);
 /** Answers questions about dates and times, if `text` is one. */
 gboolean vein_when(const char *text, GDateTime *now);
+
+/** The running programs with `text` in their name, each worth "k" and that name. */
+void vein_programs(const char *text);
+void vein_kill(const char *name, gboolean force);
 
 /** What to leave on the clipboard. */
 extern char *vein_copied;

@@ -36,8 +36,50 @@ static Property *setting(PropertyType type, const char *name) {
 
 // ---- calc ----
 
-static void fill_calc(const char *text) {
+/* The last sums, the newest first, each as "15% of 80 = 12". The text after the last " = " is the result. */
+enum { SUMS = 20 };
+static char *sums(void) { return g_build_filename(cache_dir, "vein", "sums", NULL); }
+static char **old_sums(void) {
+  char *file = sums(), *all = NULL;
+  if (!g_file_get_contents(file, &all, NULL, NULL) || !g_utf8_validate(all, -1, NULL)) { g_free(all); all = g_strdup(""); }
+  char **lines = g_strsplit(all, "\n", SUMS + 1);
+  g_free(all);
+  g_free(file);
+  return lines;
+}
+static const char *result_of(const char *line) { const char *r = g_strrstr(line, " = "); return r && r[3] ? r + 3 : NULL; }
+static void keep_sum(const char *text, const char *result) {
   while (*text == ' ' || *text == '=') text++;
+  if (!*text || strchr(text, '\n')) return;
+  char *t = g_strchomp(g_strdup(text)), *file = sums(), *dir = g_path_get_dirname(file), **old = old_sums();
+  GString *all = g_string_new(NULL);
+  g_string_printf(all, "%s = %s\n", t, result);
+  gsize same = all->len - 1;
+  int n = 1;
+  for (char **o = old; *o && n < SUMS; o++) if (result_of(*o) && !(strlen(*o) == same && !strncmp(*o, all->str, same))) { g_string_append_printf(all, "%s\n", *o); n++; }
+  g_mkdir_with_parents(dir, 0755);
+  // A sum can be about money: nobody else's business.
+  g_file_set_contents_full(file, all->str, all->len, G_FILE_SET_CONTENTS_CONSISTENT, 0600, NULL);
+  g_string_free(all, TRUE);
+  g_strfreev(old);
+  g_free(dir);
+  g_free(file);
+  g_free(t);
+}
+/** `text` with the last result for every "ans". */
+static char *with_answer(const char *text) {
+  if (!strstr(text, "ans")) return g_strdup(text);
+  char **old = old_sums();
+  const char *last = *old ? result_of(*old) : NULL;
+  // Not in "time in Kansas".
+  GRegex *word = g_regex_new("\\bans\\b", 0, 0, NULL);
+  char *in = g_strdup_printf("(%s)", last ? last : "0"), *all = g_regex_replace_literal(word, text, -1, 0, in, 0, NULL);
+  g_regex_unref(word);
+  g_free(in);
+  g_strfreev(old);
+  return all ? all : g_strdup(text);
+}
+static void fill_sum(const char *text) {
   gboolean comma = *localeconv()->decimal_point == ',';
   struct calc c;
   note = "Enter copies it";
@@ -58,6 +100,19 @@ static void fill_calc(const char *text) {
   for (int i = 63 - (c.v >= 1 ? __builtin_clzll((guint64)c.v) : 63); i >= 0; i--) g_string_append_c(b, '0' + ((guint64)c.v >> i & 1));
   add(g_strdup(b->str), b->str);
   g_string_free(b, FALSE);
+}
+static void fill_calc(const char *text) {
+  while (*text == ' ' || *text == '=') text++;
+  if (*text) {
+    char *t = with_answer(text);
+    fill_sum(t);
+    g_free(t);
+    return;
+  }
+  note = "A sum, <b>15% of 80</b>, <b>5 km in miles</b>, <b>today + 90 days</b> or <b>time in Tokyo</b>";
+  char **old = old_sums();
+  for (char **o = old; *o; o++) if (result_of(*o)) add(g_strdup(*o), g_strdup(result_of(*o)));
+  g_strfreev(old);
 }
 
 // ---- emoji ----
@@ -183,7 +238,15 @@ static void fill_site(const char *t) {
   if (url) add(g_strdup_printf("Search %s for %s", name, what), with(url, what));
   g_free(word);
 }
+/* What a sign on its own does, for who forgot. Choosing one types it. */
+static const struct { char sign; const char *what, *icon; } signs[] = {
+  {'=', "Calculate, convert, or count days", "accessories-calculator"}, {'/', "Find a file", "system-file-manager"}, {':', "Emoji", "face-smile"},
+  {'!', "Sleep, shut down, or quit a program", "system-shutdown"}, {'?', "Type on to search the web", "web-browser"},
+};
+static const Mode *asked_in;
+static gboolean sign_works(char sign) { return !(sign == '/' && asked_in == &run_mode) && !(sign == '!' && asked_in == &combi_mode); }
 static void fill_web(const char *text) {
+  if (!strcmp(text, "?")) for (gsize i = 0; i < G_N_ELEMENTS(signs); i++) if (sign_works(signs[i].sign)) vein_row(g_strdup_printf("%c  %s", signs[i].sign, signs[i].what), g_strdup_printf("%c", signs[i].sign), g_strdup(signs[i].icon));
   char *t = g_strstrip(g_strdup(*text == '?' ? text + 1 : text));
   note = "Type what to look for, or an address. <b>w</b>, <b>yt</b>, <b>gh</b>, <b>maps</b>, <b>aw</b> or <b>r</b> in front searches there";
   if (*t) note = "Enter opens it";
@@ -221,8 +284,10 @@ static const struct { const char *key, *name, *words, *icon; gboolean ask; } act
   {"restart", "Restart", "restart reboot", "system-reboot", TRUE},
   {"shutdown", "Shut down", "shut down shutdown power off poweroff turn off halt", "system-shutdown", TRUE},
 };
+/* What the question on screen is about: a number in `acts`, or KILL and the program in `victim`. */
+enum { KILL = 100 };
 static int asking = -1;
-static char *asked_for;
+static char *asked_for, *victim;
 
 static gboolean there(const char *program) { char *p = g_find_program_in_path(program); g_free(p); return p != NULL; }
 /** The command for `acts[i]`, or NULL if there's nothing here that can do it. */
@@ -247,12 +312,18 @@ static char *command(int i) {
 }
 static void fill_power(const char *text) {
   if (asking >= 0 && !g_strcmp0(text, asked_for)) {
-    note = "Everything that's open will be closed";
+    note = asking == KILL ? "What isn't saved in it may be lost. Shift+Enter quits it even if it hangs" : "Everything that's open will be closed";
     vein_row(g_strdup("No, go back"), g_strdup("no"), g_strdup("go-previous"));
+    if (asking == KILL) { vein_row(g_strdup_printf("Yes, quit %s", victim), g_strconcat("k", victim, NULL), g_strdup("window-close")); return; }
     vein_row(g_strdup_printf("Yes, %c%s", g_ascii_tolower(*acts[asking].name), acts[asking].name + 1), g_strdup_printf("%d", asking), g_strdup(acts[asking].icon));
     return;
   }
   asking = -1;
+  if (g_ascii_strncasecmp(text + (*text == '!'), "kill", 4) == 0) {
+    note = "Which program should quit?";
+    vein_programs(text + (*text == '!') + 4);
+    return;
+  }
   note = "What should the computer do?";
   char *low = g_ascii_strdown(text + (*text == '!'), -1), **words = g_strsplit(low, " ", -1);
   for (int i = 0; i < (int)G_N_ELEMENTS(acts); i++) {
@@ -266,8 +337,19 @@ static void fill_power(const char *text) {
     if (it) vein_row(g_strdup(acts[i].name), g_strdup_printf("%d", i), g_strdup(acts[i].icon));
     g_free(it);
   }
+  // Not among those that "!s" and the like find.
+  if (!*g_strstrip(low)) vein_row(g_strdup("Quit a program"), g_strdup("!kill "), g_strdup("window-close"));
   g_strfreev(words);
   g_free(low);
+}
+static ModeMode quit_program(const char *name, const char *text, gboolean force) {
+  if (asking == KILL && !g_strcmp0(name, victim)) { vein_kill(name, force); return MODE_EXIT; }
+  asking = KILL;
+  g_free(victim);
+  victim = g_strdup(name);
+  g_free(asked_for);
+  asked_for = g_strdup(text);
+  return RELOAD_DIALOG;
 }
 static ModeMode do_power(int i, const char *text) {
   if (i < 0) { asking = -1; return RELOAD_DIALOG; }
@@ -289,10 +371,11 @@ extern Mode calc_mode, emoji_mode, web_mode, files_mode, power_mode;
 Mode *const vein_modes[] = {&calc_mode, &emoji_mode, &web_mode, &files_mode, &power_mode, NULL};
 gboolean vein_is_extra(const Mode *m) { for (int i = 0; vein_modes[i]; i++) if (m == vein_modes[i]) return TRUE; return FALSE; }
 Mode *vein_asked_for(const Mode *base, const char *text) {
+  asked_in = base;
   Mode *m = *text == '=' ? &calc_mode : *text == ':' ? &emoji_mode : *text == '?' ? &web_mode : NULL;
   // Among the commands a "/" starts one, and in combi a "!" picks a mode.
-  if (*text == '/' && base != &run_mode) m = &files_mode;
-  if (*text == '!' && base != &combi_mode) m = &power_mode;
+  if (*text == '/' && sign_works('/')) m = &files_mode;
+  if (*text == '!' && sign_works('!')) m = &power_mode;
   return m && vein_wanted() ? m : NULL;
 }
 void vein_fill(Mode *m, const char *text) {
@@ -345,6 +428,14 @@ static ModeMode result(Mode *m, int what, char **input, unsigned int i) {
   if (what & MENU_CUSTOM_COMMAND) return what & MENU_LOWER_MASK;
   if (!(what & MENU_OK) || i >= count(m)) return RELOAD_DIALOG;
   const char *it = at(i)->worth;
+  // One of the signs, or a menu in this one: type it.
+  if ((m == &web_mode && !it[1]) || (m == &power_mode && *it == '!')) {
+    char *next = g_strdup(it);
+    g_free(*input);
+    *input = next;
+    return RELOAD_DIALOG;
+  }
+  if (m == &power_mode && *it == 'k') return quit_program(it + 1, *input, what & MENU_CUSTOM_ACTION);
   if (m == &power_mode) return do_power(*it == 'n' ? -1 : atoi(it), *input);
   if (m == &files_mode && *it == '!') return helper_execute_command(NULL, it + 1, FALSE, NULL) ? MODE_EXIT : RELOAD_DIALOG;
   if (m == &files_mode) {
@@ -357,6 +448,7 @@ static ModeMode result(Mode *m, int what, char **input, unsigned int i) {
   if (m == &web_mode) return open_it(it) ? MODE_EXIT : RELOAD_DIALOG;
   if (!vein_can_copy()) { note = "Copying on Wayland needs <b>wl-copy</b>, from wl-clipboard"; rofi_view_error_dialog(note, TRUE); return RELOAD_DIALOG; }
   vein_copied = g_strdup(it);
+  if (m == &calc_mode && (*input)[strspn(*input, " =")]) keep_sum(*input, at(0)->worth);
   if (m == &emoji_mode) {
     char *file = history(), *dir = g_path_get_dirname(file);
     g_mkdir_with_parents(dir, 0755);
