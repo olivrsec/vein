@@ -141,12 +141,14 @@ pub struct Session {
     field: vein.field.Field
     message: [u8; 160]
     /// Keys that have arrived but aren't dealt with yet, for `vein-modes`: key and modifiers.
-    early: [u8; 64]
+    early: [u8; 96]
     early_len: u64
     message_len: u64
     found: u64
     selected: u64
     dead: u32
+    /// Whether the server tells us which keyboard layout is on.
+    layouts: bool
     click_row: u64
     click_time: u32
     /// Whether the saved picture has to be made again before leaving.

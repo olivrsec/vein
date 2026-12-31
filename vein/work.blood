@@ -50,6 +50,10 @@ pub fn work(mut s: Session, args: [u8], mut state: [u8], mut input: [u8], mut ou
                     if !s.prove(out, mut input) { return if s.unproven { DAMAGED } else { FAILED } }
                     continue
                 }
+                if kind == x11.KEY_PRESS && !s.layouts && keys.unsure(veinkit.u16_at(input, at + 28).to_u16()) {
+                    s.ask_layout(mut out, mut input)
+                    continue
+                }
                 let next: Next = .Stay
                 if kind == 0 {
                     if s.unproven { return DAMAGED }
@@ -171,15 +175,38 @@ priv fn Session.blink(mut s: Session, state: [u8], mut out: [u8]) {
     s.lines[1].hash = s.lines[1].hash ^ 1
 }
 
+/// Has the server say which keyboard layout is on, now and with every key from here on, and corrects the keys that are waiting. It's only
+/// asked when a key comes that could be from another layout, so opening doesn't wait for it.
+priv fn Session.ask_layout(mut s: Session, mut out: [u8], mut input: [u8]) needs { sys.Sys } {
+    s.layouts = true
+    let xkb_seq = s.query_extension(mut out, "XKEYBOARD")
+    let xkb = s.reply(out, mut input, xkb_seq)
+    if xkb == x11.NONE || input[xkb + 8] == 0 { return }
+    let seq = s.query_layout(mut out, input[xkb + 9])
+    let r = s.reply(out, mut input, seq)
+    if r == x11.NONE { return }
+    let at = s.in_from
+    while at < r {
+        if input[at] & 127 == x11.KEY_PRESS {
+            let mods = veinkit.u16_at(input, at + 28).to_u16()
+            if keys.unsure(mods) {
+                let other = keys.differs(input[s.keys_at..s.keys_at + s.keys_len], s.min_key, s.keys_per, input[at + 1].to_u64())
+                veinkit.put16(mut input, at + 28, keys.settled(mods, input[r + 8], input[r + 12], other).to_u64())
+            }
+        }
+        at += s.packet(input, at)
+    }
+}
+
 /// Notes which keys come after this one.
 priv fn Session.note_keys(mut s: Session, input: [u8]) {
     s.early_len = 0
     let at = s.in_from + s.packet(input, s.in_from)
-    while at < s.in_to && s.early_len + 4 <= 64 {
+    while at < s.in_to && s.early_len + 6 <= 96 {
         let size = s.packet(input, at)
         if size == 0 { return }
         if input[at] & 127 == x11.KEY_PRESS {
-            for b in [input[at + 1], input[at + 28]] {
+            for b in [input[at + 1], input[at + 28], input[at + 29]] {
                 for d in [b >> 4, b & 15] {
                     s.early[s.early_len] = if d < 10 { '0' + d } else { 'a' + d - 10 }
                     s.early_len += 1

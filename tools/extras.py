@@ -1,14 +1,15 @@
-"""Tests what vein has and rofi doesn't: the calculator, emoji, web search, files, power, forgiving search, and taking over without losing a key.
+"""Tests what vein has and rofi doesn't: the calculator, emoji, web search, files, power, forgiving search, accents and keyboard layouts, and taking over without losing a key.
 Usage: extras.py [ROUNDS of fast typing]. Needs what box.sh does, and xdotool, xclip, maim and Pillow."""
 import os,random,shutil,subprocess,sys,tempfile,time
 from PIL import Image
 from lib import *
+ROUNDS=int(sys.argv[1]) if len(sys.argv)>1 else 40
 T=tempfile.mkdtemp(prefix='vein-extras-');log=T+'/log'
 for d in('bin','run','cache','home/.config/rofi','data/applications'): os.makedirs(f'{T}/{d}')
 def script(n,body): open(f'{T}/bin/{n}','w').write('#!/bin/sh\n'+body);os.chmod(f'{T}/bin/{n}',0o755)
 for n in('probe','xdg-open','fierfix','systemctl'): script(n,f'printf "%s|" "${{0##*/}}" "$@" >> {log}; echo >> {log}\n')
 script('mine','if [ -n "$1" ]; then echo "mine $1" >> '+log+'; exit; fi\necho one\n')
-for i,n in(('firefox','Firefox'),('files','File Manager'),('chrome','Google Chrome'),('studio','Visual Studio')): open(f'{T}/data/applications/{i}.desktop','w').write(f'[Desktop Entry]\nType=Application\nName={n}\nExec=probe {i}\n')
+for i,label in(('firefox','Firefox'),('files','File Manager'),('chrome','Google Chrome'),('studio','Visual Studio')): open(f'{T}/data/applications/{i}.desktop','w').write(f'[Desktop Entry]\nType=Application\nName={label}\nExec=probe {i}\n')
 E=env(T+'/cache',HOME=T+'/home',XDG_CONFIG_HOME=T+'/home/.config',XDG_DATA_HOME=T+'/data',XDG_DATA_DIRS='/nonexistent',XDG_RUNTIME_DIR=T+'/run',PATH=f'{T}/bin:/usr/bin')
 def config(extra='',theme=REPO+'/themes/void.rasi'): open(T+'/home/.config/rofi/config.rasi','w').write('configuration {\nsort: true;\nmatching: "fuzzy";\n%s}\n@theme "%s"\n'%(extra,theme))
 def x(*a): subprocess.run(['xdotool',*a],env=E,check=True)
@@ -119,6 +120,41 @@ r=run('+?gh vein','Return');same('web: a site',r[1],'xdg-open|https://github.com
 r=run('+?gh vein','Down','Return');same('web: or everywhere',r[1],'xdg-open|https://duckduckgo.com/?q=gh%20vein|\n')
 config();run('Escape',wait=1.2)
 r=run('+=2027-03-01 + 2 weeks','Return');same('a date',pasted(),'2027-03-15')
+# Keyboards with two layouts and with accents: US with a Brazilian one, for as long as Right Alt is held or switched to, and that one alone. xdotool's
+# own typing would change the keyboard, so these are key numbers; `^` in front holds Right Alt.
+def keyboard(*a): subprocess.run(['setxkbmap','-option','',*a],env=E,check=True)
+def typed(keys,args=(),wait=.35,then=.2):
+    os.path.exists(log) and os.remove(log)
+    p=subprocess.Popen([VEIN,*args],env=E,stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL);time.sleep(wait);todo=[]
+    for k in keys.split(): todo+=['keydown','108','key',k[1:],'keyup','108'] if k[0]=='^' else ['key',k]
+    x(*todo);time.sleep(then);x('key','36')
+    try: p.wait(2)
+    except subprocess.TimeoutExpired: x('key','9');p.kill()
+    time.sleep(.1);return open(log).read() if os.path.exists(log) else ''
+script('ção',f'echo ok >> {log}\n')
+for name,layout,alt in(('held','us,br',True),('alone','br',False)):
+    keyboard('-layout',layout,*(['-option','grp:switch'] if alt else []));t=lambda s:s.replace('^','^' if alt else '')
+    run('Escape',wait=1.2)
+    same(f'layout {name}: ç and ã in the commands',typed(t('^47 ^48 38 32'),['-show','run']),'ok\n')
+    same(f'layout {name}: the same with file search\'s program',typed(t('^47 ^48 38 32'),['-show','combi','-modes','combi','-combi-modes','run']),'ok\n')
+    q='xdg-open|https://duckduckgo.com/?q=%C3%A7%C3%A3o|\n'
+    # `?` has a key of its own on a Brazilian keyboard.
+    sign='shift+61' if alt else 'shift+97'
+    bad=[r for r in(typed(t(sign+' ^47 ^48 38 32'),wait=w,then=.3) for w in(.05,.08,.1,.2,.35)*(ROUNDS//10 or 1)) if r!=q]
+    ok(f'layout {name}: typed while one program takes over',not bad,(len(bad),bad[:3]))
+# xdotool goes back to the first layout by itself, so this presses the keys without it.
+PRESS='''
+import ctypes as C,sys
+X=C.CDLL("libX11.so.6");T=C.CDLL("libXtst.so.6");X.XOpenDisplay.restype=C.c_void_p;d=C.c_void_p(X.XOpenDisplay(None))
+for k in sys.argv[1:]: T.XTestFakeKeyEvent(d,abs(int(k)),int(k)>0,0)
+X.XSync(d,0)'''
+def press(*k): subprocess.run([sys.executable,'-I','-c',PRESS,*k],env=E,check=True)
+keyboard('-layout','us,br','-option','grp:alt_space_toggle');press('64','65','-65','-64')
+os.path.exists(log) and os.remove(log)
+p=subprocess.Popen([VEIN,'-show','run'],env=E,stdin=subprocess.DEVNULL);time.sleep(.35);press(*(s+k for k in('47','48','38','32') for s in('','-')));time.sleep(.3);press('36','-36');time.sleep(.3)
+if p.poll() is None: press('9','-9');p.kill()
+same('layout switched to: ç and ã',os.path.exists(log) and open(log).read(),'ok\n')
+keyboard('-layout','us')
 # Another window has the focus. It must never see a key, also not in the moment that one program turns into the other.
 LISTEN='''
 import ctypes as C,time
@@ -129,8 +165,8 @@ while 1:
     if C.cast(C.byref(e),C.POINTER(C.c_int))[0]==2: print("key",flush=True)'''
 f=open(T+'/heard','w');w=subprocess.Popen([sys.executable,'-I','-c',LISTEN],env=E,stdout=f);time.sleep(.8);heard=lambda:open(T+'/heard').read().count('key')
 x('key','a');time.sleep(.2);first=heard();ok('(the listener hears keys)',first==1,first)
-n=int(sys.argv[1]) if len(sys.argv)>1 else 40;wrong=[]
-for i in range(n):
+wrong=[]
+for i in range(ROUNDS):
     a,b,c=(random.randint(10,99) for _ in 'abc');r=run(f'+={a}*{b}+({c}-1)','Return',wait=.08,delay=random.choice('0 3 10 30'.split()))
     if pasted()!=str(a*b+c-1): wrong.append((a,b,c,pasted(),r))
 ok('fast typing: every key counts',not wrong,wrong[:3]);ok('fast typing: no key goes astray',heard()==first,heard()-first)

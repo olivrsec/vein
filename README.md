@@ -196,7 +196,7 @@ BLOOD_MUSL_SYSROOT=/usr/lib/musl ./build.sh
 
 - `modes.py` plays the same 49 scenes in rofi and vein, then compares the pictures, output and started programs.
 - `compare.py` does that for themes.
-- `extras.py` tries the calculator, files, emoji, web search, power menu and typos, and types very fast to check that no key gets lost.
+- `extras.py` tries the calculator, files, emoji, web search, power menu, typos, accents and keyboard layouts, and types very fast to check that no key gets lost.
 - `wayland.py` tries vein on Wayland, in a sway without a screen.
 - `calc_test.sh` tests the calculator by itself.
 - `search_test.sh` compares vein's search with rofi's on random text.

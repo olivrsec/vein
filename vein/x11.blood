@@ -215,6 +215,15 @@ pub fn vein.Session.query_extension(mut s: vein.Session, mut out: [u8], name: [u
     seq
 }
 
+/// The keyboard extension's `UseExtension` and `GetState`. From then on, key presses say which layout is on. Answers the number of the second.
+pub fn vein.Session.query_layout(mut s: vein.Session, mut out: [u8], xkb: u8) -> u64 {
+    let _ = s.request(mut out, xkb, 0, 2)
+    s.word(mut out, 1)
+    let seq = s.request(mut out, xkb, 4, 2)
+    s.word(mut out, 0x100)
+    seq
+}
+
 pub fn vein.Session.query_keymap(mut s: vein.Session, mut out: [u8]) -> u64 {
     let seq = s.request(mut out, 101, 0, 2)
     s.word(mut out, (s.min_key | ((s.max_key - s.min_key + 1) << 8)).to_u32())

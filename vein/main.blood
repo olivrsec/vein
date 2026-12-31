@@ -6,7 +6,7 @@
 /// which only takes up memory where it's touched. Slow, rare work is left to `vein-index`, and themes too elaborate for vein to `vein-theme`.
 namespace vein
 
-const VERSION: str = "vein 0.9.0\nA launcher that looks and behaves like rofi. It takes the same options; without any it does `-show drun`.\n"
+const VERSION: str = "vein 0.9.1\nA launcher that looks and behaves like rofi. It takes the same options; without any it does `-show drun`.\n"
 /// How long the caret stays shown or hidden.
 const BLINK_MS: u64 = 1200
 /// The server says when another program, such as i3, lets go of the keyboard. In case it doesn't, ask this often, and
@@ -123,7 +123,7 @@ pub fn new_session() -> Session {
         id_base: 0, root: 0, window: 0, gc: 0, width: 0, height: 0, min_key: 0, max_key: 0, seq: 0, queued: 0, in_from: 0, in_to: 0, in_base: 0,
         grab_seq: 0, keymap_seq: 0, keys_at: 0, keys_len: 0, keys_per: 0, holding: false, tries: 0, unproven: false, shown: false,
         ax: 0, ay: 0, aw: 0, ah: 0, many: false, tall: 0, lines: [Line { ink: view.NOWHERE, hash: 0, state: 0 }; 42], line_count: 0, caret_on: true,
-        blinks: 0, fill: screen.NO_FILL, drawn: 0, order_at: 0, order_len: 0, field: field.Field.new(), message: [0; 160], message_len: 0, early: [0; 64], early_len: 0, found: 0, selected: 0, dead: 0,
+        blinks: 0, fill: screen.NO_FILL, drawn: 0, order_at: 0, order_len: 0, field: field.Field.new(), message: [0; 160], message_len: 0, early: [0; 96], early_len: 0, found: 0, selected: 0, dead: 0, layouts: false,
         click_row: x11.NONE, click_time: 0, rebake: false, pending: 0, missing: [0; 64], missing_len: 0, letters_work: true, letters_tries: 0,
     }
 }

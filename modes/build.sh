@@ -43,7 +43,8 @@ for f in $SRC; do
 done
 build $R/source/rofi-icon-fetcher.c '-Dg_thread_pool_push=vein_fetch -Dnk_xdg_theme_get_icon=vein_get_icon -Dgdk_pixbuf_new_from_file_at_scale=vein_load_icon -Dnk_xdg_theme_context_new=vein_icon_themes -Dnk_xdg_theme_preload_themes_icon=vein_no_preload'
 for f in enum format-string colour xdg-de gtk-settings xdg-theme; do build $R/libnkutils/core/src/$f.c ''; done
-build $R/libnkutils/bindings/src/bindings.c ''
+# As in its meson.build: without the first one, accent keys do nothing.
+build $R/libnkutils/bindings/src/bindings.c '-DNK_XKBCOMMON_HAS_COMPOSE -DNK_XKBCOMMON_HAS_CONSUMED2'
 wait
 # Plugins look for rofi's functions in the program that loads them, hence -rdynamic.
 $CC -rdynamic -o bin/vein-modes $O -Wl,--as-needed -s ${DEV_ROOT:+-L$DEV_ROOT/usr/lib -Wl,-rpath-link,$DEV_ROOT/usr/lib} $(pkg-config --libs $P) -lm

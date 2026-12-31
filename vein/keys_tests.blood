@@ -29,6 +29,18 @@ test "accent keys combine with the next letter" {
     assert action('a', 0, mut dead, []) == .Type('a')
     assert with_accent(0xfe5b, 'c') == 0xe7
     assert with_accent(0xfe51, 'x') == 'x'
+    assert action(0xfe53, 0, mut dead, []) == .Nothing && action(' ', 0, mut dead, []) == .Type('~')
+    assert action(0xfe51, 0, mut dead, []) == .Nothing && action(0xfe51, 0, mut dead, []) == .Type(0x27) && dead == 0
+}
+
+test "a second layout isn't AltGr" {
+    // The key beside L, in a US and a Brazilian layout, and as that one is by itself.
+    let table = std.bytes.Bytes.new()
+    for s in [0x3bu32, 0x3a, 0xe7, 0xc7, 0xfe51, 0xfe59, 0, 0, 0xe7, 0xc7, 0xe7, 0xc7, 0xfe51, 0xfe59, 0, 0] { table.push_u32_le(s) }
+    let t = table.into_vec()
+    assert differs(t, 8, 8, 8) && !differs(t, 8, 8, 9) && unsure(129) && !unsure(1)
+    assert lookup(t, 8, 8, 8, 0) == 0x3b && lookup(t, 8, 8, 8, settled(128, 0, 1, true)) == 0xe7 && lookup(t, 8, 8, 8, settled(129, 1, 1, true)) == 0xc7
+    assert settled(129, 128, 0, true) == 129 && settled(129, 0, 0, true) == 0x2001 && settled(129, 0, 0, false) == 129 && lookup(t, 8, 8, 9, 128) == 0xfe51
 }
 
 test "shift, caps lock and the keypad" {
