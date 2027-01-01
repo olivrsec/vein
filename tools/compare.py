@@ -2,11 +2,12 @@
 Usage: compare.py [theme.rasi...]; without any, every theme that came with rofi. ICONS=1 turns icons on.
 MODE=run (or ssh, window, filebrowser, keys, combi) compares that instead of the apps.
 Needs what box.sh does, and rofi, xdotool, maim and Pillow. Prints how many pixels clearly differ after each step. A few dozen in the first
-one are the blinking caret. JOBS=1 goes through them one at a time instead of four."""
+one are the blinking caret. JOBS=1 goes through them one at a time. Without it, as many at once as there are processors, up to 12: with 24, the waits below
+were too short and themes differed that don't."""
 import glob,os,subprocess,sys,tempfile,time
 from concurrent.futures import ThreadPoolExecutor
 
-L=[os.path.abspath(t) for t in sys.argv[1:]] or sorted(glob.glob('/usr/share/rofi/themes/*.rasi'));JOBS=int(os.environ.get('JOBS',4))
+L=[os.path.abspath(t) for t in sys.argv[1:]] or sorted(glob.glob('/usr/share/rofi/themes/*.rasi'));JOBS=int(os.environ.get('JOBS',min(12,os.cpu_count() or 1)))
 if __name__=='__main__' and 'VEIN_BOX' not in os.environ and JOBS>1 and len(L)>1:
     # Each theme gets a box, and so a display, of its own. Nearly all of the time is waiting for windows.
     def alone(t):
@@ -30,7 +31,7 @@ def x(*a): subprocess.run(['xdotool',*a],env=E,check=True)
 def shot():
     f=CONFIG+'/now.png';subprocess.run(['maim','-u',f],env=E,check=True);return Image.open(f).convert('RGB')
 def differ(a,b):
-    d=ImageChops.difference(a,b);return sum(v>24 for v in d.convert('L').tobytes()),d.getbbox()
+    d=ImageChops.difference(a,b);return sum(d.convert('L').histogram()[25:]),d.getbbox()
 def play(command,wait):
     p=subprocess.Popen(command,env=E,stderr=subprocess.PIPE,stdout=subprocess.DEVNULL);time.sleep(wait);out=[]
     for step in STEPS:
