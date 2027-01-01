@@ -194,6 +194,7 @@ BLOOD_MUSL_SYSROOT=/usr/lib/musl ./build.sh
 
 `blood test` runs the unit tests. The scripts in `tools` try the whole program. They press keys and start apps, so `tools/box.sh` shuts them in with a hidden display, away from your screen, network and files. That needs Xvfb and bubblewrap.
 
+- `all.py` runs the ones that press keys at the same time, except the one for Wayland.
 - `modes.py` plays the same 49 scenes in rofi and vein, then compares the pictures, output and started programs.
 - `compare.py` does that for themes.
 - `extras.py` tries the calculator, files, emoji, web search, power menu, typos, accents and keyboard layouts, and types very fast to check that no key gets lost.

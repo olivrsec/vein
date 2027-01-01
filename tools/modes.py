@@ -1,7 +1,8 @@
 """Plays the same scenes in rofi and in vein, for everything besides plain app launching, and compares what comes out: every picture, the
 text printed, the exit code, the programs started and the history. Usage: modes.py [part of a name...]
+or modes.py 1/6 for the first of six parts.
 Needs what box.sh does, and rofi, xdotool, maim and Pillow; i3 for the window switcher."""
-import os,shutil,subprocess,sys,tempfile,time
+import os,re,shutil,subprocess,sys,tempfile,time
 from PIL import Image,ImageChops
 from lib import *
 T=tempfile.mkdtemp(prefix='vein-modes-');log=T+'/log'
@@ -41,11 +42,16 @@ def play(who,args,given,keys,extra,theme,after,again):
     time.sleep(.1);out=p.stdout.read();err=p.stderr.read().decode(errors='replace')
     hist={f:open(f'{T}/cache/{f}').read() for f in sorted(os.listdir(T+'/cache')) if f.startswith('rofi') and os.path.isfile(f'{T}/cache/{f}') and 'entry-history' not in f}
     return pics,(out,code,open(log).read() if os.path.exists(log) else '',hist),err
-only=sys.argv[1:];res=[]
+only=sys.argv[1:];res=[];seen=0
+part,parts=map(int,only.pop(0).split('/')) if only and re.fullmatch(r'[1-9]\d*/[1-9]\d*',only[0]) else (1,1)
 def scene(name,args,keys,given=None,extra='',theme=REPO+'/themes/void.rasi',after='',again=False,before=lambda:None):
+    global seen
     if only and not any(o in name for o in only): return
+    # The ones with i3 stay together, in the first part.
+    seen+=1
+    if 'i3' not in name and seen%parts!=part%parts: return
     x('mousemove','1919','1079');before();a,ra,ea=play('rofi',args,given,keys,extra,theme,after,again);before();b,rb,eb=play('vein',args,given,keys,extra,theme,after,again)
-    big=[sum(v>24 for v in ImageChops.difference(i,j).convert('L').tobytes()) for i,j in zip(a,b)]
+    big=[sum(ImageChops.difference(i,j).convert('L').histogram()[25:]) for i,j in zip(a,b)]
     # A blinking caret is some dozens of pixels.
     ok=ra==rb and max(big)<=60;res.append(ok);print('PASS' if ok else 'FAIL',name,'' if ok else (big,ra,rb,eb[:300]),flush=True)
     if not ok:
@@ -98,7 +104,7 @@ scene('buttons for modes',['-show','drun','-sidebar-mode'],['ctrl+Tab'],theme='/
 scene('buttons for modes in the config',['-show','drun'],['@354,1066','+prob','Return'],theme='/usr/share/rofi/themes/sidebar.rasi',extra='sidebar-mode: true;\n',again=True)
 scene('command line: theme, icons, width',['-show','drun','-theme','Arc-Dark','-show-icons','-theme-str','window {width: 40%;}'],['+al'])
 scene('window without a manager',['-show','window'],['+a'])
-if shutil.which('i3') and (not only or any(o in 'windows with i3' for o in only)):
+if part==1 and shutil.which('i3') and (not only or any(o in 'windows with i3' for o in only)):
     open(T+'/i3','w').write('font pango:monospace 8\nworkspace_layout default\n');w=subprocess.Popen(['i3','-c',T+'/i3'],env=E,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);time.sleep(1)
     WIN='''
 import ctypes as C,sys,time
