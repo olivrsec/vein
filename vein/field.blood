@@ -68,9 +68,11 @@ pub fn Field.insert(mut f: Field, text: [u8]) {
 }
 
 pub fn Field.type_char(mut f: Field, c: u32) {
-    if f.len + 4 > MAX_TEXT { return }
     let d: [u8; 4] = [0; 4]
     let n = veinkit.encode(mut d, 0, c)
+    // Check the real encoded width, not the 4-byte worst case, or an ASCII
+    // character is refused with 3 free bytes still left in the field.
+    if f.len + n > MAX_TEXT { return }
     let i = f.len
     while i > f.caret {
         i -= 1
