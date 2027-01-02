@@ -26,7 +26,7 @@ extern char**environ;static char*envs[16][200];
 static long field(int p,const char*file,const char*k){long v=field1(p,file,k);char f[64],l[256];snprintf(f,64,"/proc/%d/task/%d/children",p,p);FILE*h=fopen(f,"r");if(h&&fgets(l,256,h))for(char*t=strtok(l," ");t;t=strtok(0," ")){long c=field1(atoi(t),file,k);if(c>0)v+=c;}if(h)fclose(h);return v;}
 static int cmp(const void*a,const void*b){double x=*(double*)a-*(double*)b;return x<0?-1:x>0;}
 int main(int ac,char**av){int runs=atoi(av[1]),nc=ac-3;xp=atoi(av[2]);c=xcb_connect(0,0);root=xcb_setup_roots_iterator(xcb_get_setup(c)).data->root;fcntl(xcb_get_file_descriptor(c),F_SETFD,FD_CLOEXEC);
- char*name[16],*args[16][8];static double v[4][16][5000];double mem[16][6],idle[16][3];
+ char*name[16],*args[16][8];static double v[4][16][5000];double mem[16][6]={0},idle[16][3]={0};
  for(int i=0;i<nc;i++){char*e=strchr(av[i+3],'=');*e=0;name[i]=av[i+3];int k=0;int m=0;for(char**q=environ;*q;q++)envs[i][m++]=*q;for(char*t=strtok(e+1,",");t;t=strtok(0,",")){if(*t=='@'){char*z=strchr(t,':');*z='=';for(int j=0;j<m;j++)if(!strncmp(envs[i][j],t+1,z-t)){envs[i][j]=envs[i][--m];}envs[i][m++]=t+1;}else args[i][k++]=t;}args[i][k]=0;envs[i][m]=0;}
  static struct rusage was;prctl(PR_SET_CHILD_SUBREAPER,1);int nul=open("/dev/null",O_WRONLY|O_CLOEXEC);dup2(nul,2);long bad=0;
  int hold=getenv("HOLD")!=0;if(hold)xcb_grab_key(c,1,root,XCB_MOD_MASK_ANY,96,XCB_GRAB_MODE_ASYNC,XCB_GRAB_MODE_ASYNC),xcb_flush(c);

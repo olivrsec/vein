@@ -24,7 +24,7 @@ test "editing by character and word" {
 test "pastes lose control characters and stay short" {
     assert is(typed("a\nb\tc"), "abc")
     let f = typed("x".repeat(5000))
-    assert f.len <= MAX_TEXT && f.len > 500
+    assert f.len == MAX_TEXT  // ASCII fills the field exactly — no early 3-byte cutoff
     let g = Field.new()
     g.insert([0x61, 0xff, 0xc3, 0x62])
     assert is(g, "ab")
