@@ -9,7 +9,6 @@
 set -eu
 W=$(cd "$(dirname "$0")/.." && pwd)
 SHOTS=${SHOTS:-/tmp/vein-shots}; mkdir -p "$SHOTS"
-set -- "$@"
 binds=
 add() { [ ! -e "$1" ] || binds="$binds $2 $1 $1"; }
 for d in .config/rofi .config/fontconfig .config/i3 .local/share/applications .local/share/icons .local/share/fonts .fonts .icons .local/share/flatpak/exports .cache/fontconfig .cache/rofi3.druncache; do add "$HOME/$d" --ro-bind; done
